@@ -54,14 +54,17 @@ function parseLine(raw) {
   const words = []
   let word = null
   let pending = null
-  const standalone = (c) => ({ srcStart: c.start, parts: [{ chord: c.chord, chordSrc: [c.start, c.end], text: '' }] })
+  const standalone = (c) => ({ srcStart: c.start, srcEnd: c.end, parts: [{ chord: c.chord, chordSrc: [c.start, c.end], text: '' }] })
   const closeWord = () => {
     if (word) words.push(word)
     word = null
   }
   const flushPending = () => {
     if (!pending) return
-    if (word) word.parts.push({ chord: pending.chord, chordSrc: [pending.start, pending.end], text: '' })
+    if (word) {
+      word.parts.push({ chord: pending.chord, chordSrc: [pending.start, pending.end], text: '' })
+      word.srcEnd = pending.end
+    }
     else words.push(standalone(pending))
     pending = null
   }
@@ -80,7 +83,7 @@ function parseLine(raw) {
         continue
       }
       if (!word) {
-        word = { srcStart: pending ? pending.start : t.at + i, parts: [] }
+        word = { srcStart: pending ? pending.start : t.at + i, srcEnd: t.at + i, parts: [] }
       }
       if (pending || word.parts.length === 0) {
         word.parts.push({
@@ -91,6 +94,7 @@ function parseLine(raw) {
         pending = null
       }
       word.parts[word.parts.length - 1].text += ch
+      word.srcEnd = t.at + i + 1
     }
   }
   flushPending()
@@ -232,4 +236,219 @@ export function fromChordSheet(text) {
     i++
   }
   return out.join('\n')
+}
+
+// ───────────────────────── Sillabe e accordi su più punti della stessa parola ─────────────────────────
+
+const LETTER_RE = /\p{L}/u
+const VOWEL_RE = /[aeiouàèéìíòóùúáâêîôû]/i
+const STRONG_RE = /[aeoàèéòóáâêô]/i
+const ONSET2 = new Set(['bl', 'br', 'cl', 'cr', 'dr', 'fl', 'fr', 'gl', 'gr', 'pl', 'pr', 'tr', 'vr', 'ch', 'gh', 'gn', 'qu'])
+// Parole con iato su i/u tonica (due sillabe) che la regola dei dittonghi unirebbe
+const HIATUS_WORDS = new Set(['mia', 'mie', 'mio', 'zia', 'zie', 'zio', 'via', 'vie', 'dio', 'io', 'tua', 'tue', 'sua', 'sue'])
+
+function isHiatus(a, b) {
+  return a.toLowerCase() === b.toLowerCase() || (STRONG_RE.test(a) && STRONG_RE.test(b))
+}
+
+// Una sequenza di consonanti può aprire una sillaba? (singola, s+consonante, gruppi con l/r, digrammi)
+function isOnset(c) {
+  if (c.length === 1) return true
+  if (c.length === 2) return ONSET2.has(c) || c[0] === 's'
+  return c[0] === 's' && isOnset(c.slice(1))
+}
+
+// Parola di sole lettere (e simboli interni) → sillabe; la loro unione è sempre la parola
+function splitWord(w) {
+  const n = w.length
+  if (HIATUS_WORDS.has(w.toLowerCase())) {
+    const cut = w.toLowerCase() === 'io' ? 1 : n - 1
+    return [w.slice(0, cut), w.slice(cut)]
+  }
+  const v = Array.from(w, (ch, i) => VOWEL_RE.test(ch) && !(/u/i.test(ch) && i > 0 && /q/i.test(w[i - 1])))
+  const nuclei = []
+  for (let i = 0; i < n; ) {
+    if (!v[i]) {
+      i++
+      continue
+    }
+    let j = i + 1
+    while (j < n && v[j] && !isHiatus(w[j - 1], w[j])) j++
+    nuclei.push([i, j])
+    i = j
+  }
+  if (nuclei.length < 2) return [w]
+  const cuts = []
+  for (let k = 0; k < nuclei.length - 1; k++) {
+    const from = nuclei[k][1]
+    const low = w.slice(from, nuclei[k + 1][0]).toLowerCase()
+    let keep
+    if (low === '') keep = 0
+    else if (low.length >= 2 && (low[0] === low[1] || low.startsWith('cq'))) keep = 1
+    else {
+      let onset = 1
+      for (let len = low.length; len >= 1; len--) {
+        if (isOnset(low.slice(low.length - len))) {
+          onset = len
+          break
+        }
+      }
+      keep = low.length - onset
+    }
+    cuts.push(from + keep)
+  }
+  const out = []
+  let last = 0
+  for (const c of cuts) {
+    out.push(w.slice(last, c))
+    last = c
+  }
+  out.push(w.slice(last))
+  return out
+}
+
+// Elisioni (l'amore, dell'altra): l'apostrofo e la prima sillaba che segue restano con ciò che precede
+function splitCore(core) {
+  const apo = core.search(/['’]/)
+  if (apo > 0 && apo < core.length - 1) {
+    const left = splitWord(core.slice(0, apo))
+    const right = splitCore(core.slice(apo + 1))
+    const out = left.slice(0, -1)
+    out.push(left[left.length - 1] + core[apo] + right[0])
+    return out.concat(right.slice(1))
+  }
+  return splitWord(core)
+}
+
+// { prefixLen, sylls }: punteggiatura iniziale (esclusa dalle sillabe) e sillabe, suffisso incluso nell'ultima
+function syllabifyParts(word) {
+  const s = String(word ?? '')
+  let a = 0
+  let b = s.length
+  while (a < b && !LETTER_RE.test(s[a])) a++
+  while (b > a && !LETTER_RE.test(s[b - 1])) b--
+  if (a >= b) return { prefixLen: 0, sylls: s === '' ? [] : [s] }
+  const sylls = splitCore(s.slice(a, b))
+  sylls[sylls.length - 1] += s.slice(b)
+  return { prefixLen: a, sylls }
+}
+
+/** Sillabe italiane della parola (euristica, senza dizionario). La punteggiatura iniziale va con la prima sillaba. */
+export function syllabify(word) {
+  const { prefixLen, sylls } = syllabifyParts(word)
+  if (prefixLen > 0) sylls[0] = String(word).slice(0, prefixLen) + sylls[0]
+  return sylls
+}
+
+function chordsByOffset(word) {
+  const map = new Map()
+  let off = 0
+  for (const p of word.parts) {
+    if (p.chord) map.set(off, [...(map.get(off) ?? []), p.chord])
+    off += p.text.length
+  }
+  return map
+}
+
+/**
+ * Punti di una parola (come da parse()) in cui si può mettere un accordo: inizio di ogni sillaba (o di ogni
+ * lettera), ogni punto dove c'è già un accordo, e la fine della parola. [{ offset, label, chords, end }]
+ */
+export function wordSlots(word, { byLetter = false } = {}) {
+  const text = word.parts.map((p) => p.text).join('')
+  const existing = chordsByOffset(word)
+  const starts = new Set()
+  if (byLetter) {
+    for (let i = 0; i < text.length; i++) if (LETTER_RE.test(text[i])) starts.add(i)
+  } else {
+    const { prefixLen, sylls } = syllabifyParts(text)
+    let o = prefixLen
+    for (const s of sylls) {
+      starts.add(o)
+      o += s.length
+    }
+  }
+  for (const o of existing.keys()) starts.add(o)
+  const offsets = [...starts].filter((o) => o < text.length).sort((a, b) => a - b)
+  const slots = offsets.map((o, i) => ({
+    offset: o,
+    label: text.slice(o, offsets[i + 1] ?? text.length),
+    chords: existing.get(o) ?? [],
+    end: false,
+  }))
+  slots.push({ offset: text.length, label: '', chords: existing.get(text.length) ?? [], end: true })
+  return slots
+}
+
+/**
+ * Riscrive una sola parola con gli accordi indicati (Map: posizione nel testo della parola → accordi).
+ * Il resto della riga resta identico.
+ */
+export function setWordChords(text, lineIndex, wordIndex, chordMap) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const raw = lines[lineIndex]
+  if (raw === undefined) return text
+  const parsed = parse(raw)[0]
+  if (parsed.type !== 'line') return text
+  const word = parsed.words[wordIndex]
+  if (!word) return text
+  const wt = word.parts.map((p) => p.text).join('')
+  let out = ''
+  for (let o = 0; o <= wt.length; o++) {
+    const cs = chordMap.get(o)
+    if (cs) out += cs.map((c) => `[${c}]`).join('')
+    if (o < wt.length) out += wt[o]
+  }
+  lines[lineIndex] = raw.slice(0, word.srcStart) + out + raw.slice(word.srcEnd)
+  return lines.join('\n')
+}
+
+/** Mette, cambia o toglie (chord = null) l'accordo di una parola nella posizione `offset` (gli altri restano). */
+export function setChordAt(text, lineIndex, wordIndex, offset, chord) {
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')[lineIndex]
+  if (raw === undefined) return text
+  const parsed = parse(raw)[0]
+  if (parsed.type !== 'line') return text
+  const word = parsed.words[wordIndex]
+  if (!word) return text
+  const len = word.parts.reduce((n, p) => n + p.text.length, 0)
+  if (len === 0 || offset < 0 || offset > len) return text
+  const map = chordsByOffset(word)
+  if (chord) map.set(offset, [chord])
+  else map.delete(offset)
+  return setWordChords(text, lineIndex, wordIndex, map)
+}
+
+/** Serve un trattino dopo questa parte? Sì se il suo accordo è più largo del testo e la parola continua. */
+export function needsHyphen(part, nextPart) {
+  return Boolean(part && part.chord && part.text && nextPart && nextPart.text && part.chord.length * 0.7 > part.text.length)
+}
+
+// ───────────────────────── Accordo composto da scelte indipendenti ─────────────────────────
+
+export const TRIADS = ['', 'm', 'dim', 'aug', 'sus2', 'sus4']
+export const EXTENSIONS = ['', '6', '7', 'maj7', '9', 'maj9', '11', '13']
+export const ALTERATIONS = ['add9', 'add11', 'b5', '#5', 'b9', '#9', '#11', 'b13']
+
+const SUS = ['sus2', 'sus4']
+
+/** { root, acc, triad, ext, alts, bass, bassAcc } → "Fm7b5", "F7sus4"… (null senza fondamentale). */
+export function buildChord({ root, acc = '', triad = '', ext = '', alts = [], bass = '', bassAcc = '' }) {
+  if (!root) return null
+  const sus = SUS.includes(triad)
+  const ordered = ALTERATIONS.filter((a) => alts.includes(a))
+  return root + acc + (sus ? '' : triad) + ext + (sus ? triad : '') + ordered.join('') + (bass ? '/' + bass + bassAcc : '')
+}
+
+const DECOMPOSE_RE =
+  /^([A-G])([#b]?)(m(?!aj)|dim|aug)?(6|7|maj7|9|maj9|11|13)?(sus2|sus4)?((?:add9|add11|b5|#5|b9|#9|#11|b13)*)(?:\/([A-G])([#b]?))?$/
+
+/** Inverso di buildChord; null se l'accordo non rientra nello schema (va nel campo libero). */
+export function decomposeChord(chord) {
+  const m = typeof chord === 'string' ? DECOMPOSE_RE.exec(chord) : null
+  if (!m) return null
+  if (m[3] && m[5]) return null
+  const alts = m[6] ? m[6].match(/add9|add11|b5|#5|b9|#9|#11|b13/g) : []
+  if (new Set(alts).size !== alts.length) return null
+  return { root: m[1], acc: m[2], triad: m[3] || m[5] || '', ext: m[4] || '', alts, bass: m[7] || '', bassAcc: m[8] || '' }
 }

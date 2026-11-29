@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { parse, stripChords } from '../lib/chordpro'
+import { needsHyphen, parse, stripChords } from '../lib/chordpro'
 
 /**
  * Testo del brano con gli accordi sopra le parole. Ogni parola è un blocco che va a capo intero
@@ -55,7 +55,10 @@ export default function LyricsView({ text, fontSize, showChords = true, onWordCl
                           {part.chord || ' '}
                         </span>
                       )}
-                      <span className="whitespace-pre">{part.text || (editable ? '  ' : ' ')}</span>
+                      <span className="whitespace-pre">
+                        {part.text || (editable ? '  ' : ' ')}
+                        {chordRow && needsHyphen(part, word.parts[pi + 1]) && <span className="text-gray-500">‑</span>}
+                      </span>
                     </Tag>
                   )
                 })}

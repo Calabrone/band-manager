@@ -4,6 +4,7 @@ import { ArrowLeft, Camera, Loader2, RefreshCw, Save, Wand2 } from 'lucide-react
 import client from '../api/client'
 import ConfirmDialog from '../components/ConfirmDialog'
 import ChordPicker from '../components/ChordPicker'
+import WordChordSheet from '../components/WordChordSheet'
 import LyricsView from '../components/LyricsView'
 import { fromChordSheet, hasChordSheetLines, normalizeText, parse, setChord, usedChords } from '../lib/chordpro'
 
@@ -154,6 +155,13 @@ export default function LyricsEdit() {
     return line?.words?.[t.word]?.parts.map((p) => p.text).join('') || ''
   }
 
+  function openWord(line, word, part, chord) {
+    const w = parse(text)[line]?.words?.[word]
+    // Parola con testo: pannello a sillabe (più accordi). Accordo isolato (senza testo): selettore semplice
+    const hasText = w?.parts.some((p) => p.text !== '')
+    setTarget({ kind: hasText ? 'word' : 'chord', line, word, part, chord })
+  }
+
   function pickChord(chord) {
     setText((prev) => setChord(prev, target.line, target.word, chord, target.part))
     setTarget(null)
@@ -253,13 +261,13 @@ export default function LyricsEdit() {
         ) : (
           <>
             <p className="text-xs text-gray-500">
-              Tocca una parola per mettere l'accordo; tocca un accordo già messo per cambiarlo o toglierlo.
+              Tocca una parola per mettere uno o più accordi sulle sue sillabe; tocca un accordo già messo per cambiarlo o toglierlo.
             </p>
             <LyricsView
               text={text}
               fontSize={18}
               className="text-gray-200"
-              onWordClick={(line, word, part, chord) => setTarget({ line, word, part, chord })}
+              onWordClick={openWord}
             />
           </>
         )}
@@ -276,7 +284,19 @@ export default function LyricsEdit() {
         </button>
       </div>
 
-      {target && (
+      {target?.kind === 'word' && (
+        <WordChordSheet
+          text={text}
+          line={target.line}
+          word={target.word}
+          initialPart={target.part}
+          used={used}
+          onChange={setText}
+          onClose={() => setTarget(null)}
+        />
+      )}
+
+      {target?.kind === 'chord' && (
         <ChordPicker
           current={target.chord}
           used={used}
