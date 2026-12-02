@@ -6,10 +6,12 @@
 //     node tests/e2e/lyrics.e2e.mjs
 // E2E_SHOTS=<cartella> salva le schermate del pannello e del risultato; E2E_PRESET=<tema> le fa con quel tema (poi ripristinato).
 // Crea un brano di prova con un testo e lo elimina alla fine.
+// Include la scansione del testo su più pagine (OCR intercettato dal test) e la copertina caricata da file.
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import zlib from 'node:zlib'
 
 const SITE = (process.env.E2E_SITE || 'http://localhost:8080/band').replace(/\/$/, '')
 const API = `${SITE}/api`
@@ -67,6 +69,26 @@ class CDP {
   on(fn) { this.handlers.push(fn) }
 }
 
+// PNG valido a tinta unita (size × size), per i file da caricare
+function pngBytes(size, rgb) {
+  const chunk = (tag, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length)
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(Buffer.concat([Buffer.from(tag), data])) >>> 0)
+    return Buffer.concat([len, Buffer.from(tag), data, crc])
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 2
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: size }, () => rgb).flat())])
+  const raw = Buffer.concat(Array.from({ length: size }, () => row))
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+// Larghezza di un JPEG (marcatore SOF): serve a capire quale pagina è stata inviata all'OCR
+function jpegWidth(buf) {
+  for (let i = 0; i < buf.length - 9; i++) {
+    if (buf[i] === 0xff && [0xc0, 0xc1, 0xc2].includes(buf[i + 1])) return buf.readUInt16BE(i + 7)
+  }
+  return null
+}
+
 let cdp
 async function evaluate(expression) {
   const r = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true })
@@ -111,6 +133,7 @@ if (login.status !== 200) {
   process.exit(2)
 }
 const token = login.data.token
+let project = null
 const stamp = Date.now()
 const song = (await api('POST', '/songs', { artist: `E2E Accordi ${stamp}`, title: `Sillabe ${stamp}`, force: true }, token)).data
 await api('PUT', `/songs/${song.id}/lyrics`, { lyrics: 'Quando sei qui con me' }, token)
@@ -222,9 +245,125 @@ try {
   check('testo salvato con gli accordi sulle sillabe', saved === '[C]Quan[Am]do sei qui[D] c[Fm7b5]on me', saved)
   check('brano: nessuno scorrimento orizzontale', await noHScroll())
   await shot('brano')
+
+  // 6. Scansione su più pagine: fotocamera/galleria, riordino, errore su una pagina e ripresa
+  const files = {}
+  for (const [name, size, rgb] of [['uno', 40, [200, 20, 20]], ['due', 50, [20, 200, 20]], ['tre', 60, [20, 20, 200]]]) {
+    files[name] = path.join(tmp, `${name}.png`)
+    fs.writeFileSync(files[name], pngBytes(size, rgb))
+  }
+  const setFiles = async (selector, list) => {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 1 })
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector })
+    if (!nodeId) throw new Error(`input non trovato: ${selector}`)
+    await cdp.send('DOM.setFileInputFiles', { files: list, nodeId })
+  }
+  const ocrWidths = []
+  const pageText = { 40: 'Uno', 50: 'Due', 60: 'Tre' }
+  let failedOnce = false
+  const fulfill = (requestId, code, obj) => cdp.send('Fetch.fulfillRequest', {
+    requestId, responseCode: code, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+    body: Buffer.from(JSON.stringify(obj)).toString('base64'),
+  })
+  cdp.on(async (m) => {
+    if (m.method !== 'Fetch.requestPaused') return
+    const { requestId, request, responseStatusCode } = m.params
+    try {
+      if (request.url.includes('/lyrics/ocr')) {
+        const buf = request.postDataEntries
+          ? Buffer.concat(request.postDataEntries.map((e) => Buffer.from(e.bytes || '', 'base64')))
+          : Buffer.from(request.postData || '', 'latin1')
+        const w = jpegWidth(buf)
+        ocrWidths.push(w)
+        if (w === 60 && !failedOnce) {
+          failedOnce = true
+          await fulfill(requestId, 422, { detail: "Nessun testo riconosciuto nell'immagine" })
+        } else {
+          await fulfill(requestId, 200, { text: pageText[w] || 'sconosciuta', has_chords: false })
+        }
+      } else if (responseStatusCode) {
+        // /config: l'OCR risulta disponibile anche se il sito di prova non ha la chiave Groq
+        const { body, base64Encoded } = await cdp.send('Fetch.getResponseBody', { requestId })
+        const cfg = JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString() : body)
+        await fulfill(requestId, 200, { ...cfg, ocr_available: true })
+      } else {
+        await cdp.send('Fetch.continueRequest', { requestId })
+      }
+    } catch (e) { consoleErrors.push('Fetch ' + e.message) }
+  })
+  await cdp.send('Fetch.enable', { patterns: [
+    { urlPattern: '*/lyrics/ocr*', requestStage: 'Request' },
+    { urlPattern: '*/api/config*', requestStage: 'Response' },
+  ] })
+
+  await go(`/songs/${song.id}/lyrics`)
+  await waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Galleria')`, 8000, 'pulsanti Fotocamera/Galleria')
+  check('due azioni distinte: Fotocamera e Galleria', await evaluate(`['Fotocamera', 'Galleria'].every((l) => [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === l))`))
+  check('Fotocamera apre la fotocamera posteriore', await evaluate(`document.querySelector('input[capture="environment"]')?.getAttribute('capture') === 'environment'`))
+  check('Galleria accetta più immagini', await evaluate(`document.querySelector('input[multiple]')?.multiple === true`))
+  const before = await evaluate(`document.querySelector('textarea').value`)
+
+  await setFiles('input[multiple]', [files.uno, files.due, files.tre])
+  await waitFor(`document.querySelectorAll('[data-testid="scan-pages"] li').length === 3`, 8000, 'tre pagine in lista')
+  check('tre pagine in lista, nessuna ancora letta', (await evaluate(`document.querySelectorAll('[data-testid="scan-pages"] li[data-status="pending"]').length`)) === 3 && ocrWidths.length === 0)
+  check('pannello pagine: nessuno scorrimento orizzontale', await noHScroll())
+  await shot('pagine')
+
+  // La pagina 3 sale al posto della 2: ordine di lettura e del testo = uno, tre, due
+  await click('[aria-label="Sposta la pagina 3 su"]')
+  await sleep(150)
+  await clickButtonText('Leggi 3 pagine')
+  await waitFor(`!!document.querySelector('[data-testid="scan-pages"] li[data-status="error"]')`, 15000, 'errore sulla pagina 2')
+  check('lettura nell\'ordine della lista, ferma al primo errore', JSON.stringify(ocrWidths) === '[40,60]', JSON.stringify(ocrWidths))
+  check('la pagina 2 mostra l\'errore', (await evaluate(`document.querySelectorAll('[data-testid="scan-pages"] li')[1].getAttribute('data-status')`)) === 'error')
+  check('la pagina 1 resta letta', (await evaluate(`document.querySelectorAll('[data-testid="scan-pages"] li')[0].getAttribute('data-status')`)) === 'done')
+  check('il testo dell\'editor non è stato toccato', (await evaluate(`document.querySelector('textarea').value`)) === before)
+
+  await clickButtonText('Riprova 2 pagine')
+  await waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Aggiungi in coda')`, 15000, 'scelta sostituisci/aggiungi')
+  check('la pagina già letta non viene riletta', JSON.stringify(ocrWidths) === '[40,60,60,50]', JSON.stringify(ocrWidths))
+  await clickButtonText('Aggiungi in coda')
+  const merged = await evaluate(`document.querySelector('textarea').value`)
+  check('testo aggiunto in fondo, nell\'ordine delle pagine (uno, tre, due)',
+    merged.startsWith(before.trimEnd()) && merged.indexOf('Uno') > 0 && merged.indexOf('Uno') < merged.indexOf('Tre') && merged.indexOf('Tre') < merged.indexOf('Due'), merged)
+  await cdp.send('Fetch.disable')
+  // L'editor ha modifiche non salvate: il browser chiede conferma prima di lasciare la pagina
+  cdp.on((m) => { if (m.method === 'Page.javascriptDialogOpening') cdp.send('Page.handleJavaScriptDialog', { accept: true }) })
+
+  // 7. Copertina caricata da file (cover): carica, usa, rimuovi
+  await go(`/songs/${song.id}`)
+  await waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Cambia copertina')`, 8000, 'Cambia copertina sempre visibile')
+  check('«Cambia copertina» visibile anche con la scelta automatica', true)
+  await clickButtonText('Cambia copertina')
+  await waitFor(`!!document.querySelector('[data-testid="cover-file"]')`, 5000, 'pannello copertina')
+  check('pannello: Carica immagine e Scatta foto',
+    await evaluate(`['Carica immagine', 'Scatta foto'].every((l) => [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === l))`))
+  await setFiles('[data-testid="cover-file"]', [files.due])
+  await waitFor(`document.querySelector('[data-testid="cover-preview"]')?.src.includes('/cover/image')`, 10000, 'anteprima della copertina caricata')
+  const withCover = (await api('GET', `/songs/${song.id}`, null, token)).data
+  check('copertina caricata e mostrata (sorgente upload)', withCover.cover_uploaded === true && withCover.cover_source === 'upload', withCover.cover_source)
+  const imgOk = await evaluate(`(async () => { const r = await fetch(document.querySelector('[data-testid="cover-preview"]').src); return r.status + ' ' + r.headers.get('content-type') })()`)
+  check('l\'immagine si scarica dall\'URL firmato', imgOk === '200 image/jpeg', imgOk)
+  await clickButtonText('Rimuovi immagine caricata')
+  await waitFor(`![...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Rimuovi immagine caricata')`, 8000, 'immagine rimossa')
+  check('immagine rimossa', (await api('GET', `/songs/${song.id}`, null, token)).data.cover_uploaded === false)
+  check('copertina: nessuno scorrimento orizzontale', await noHScroll())
+
+  // 8. Copertina di un brano di prova
+  project = (await api('POST', '/studio/projects', { title: `E2E Copertina ${stamp}` }, token)).data
+  await go(`/studio/${project.id}`)
+  await waitFor(`!!document.querySelector(${q(tid('project-cover'))})`, 8000, 'copertina del brano di prova')
+  await click(tid('project-cover'))
+  await waitFor(`!!document.querySelector('[data-testid="cover-file"]')`, 5000, 'pannello copertina del progetto')
+  await setFiles('[data-testid="cover-file"]', [files.uno])
+  await waitFor(`document.querySelector('[data-testid="cover-preview"]')?.src.includes('/studio/projects/')`, 10000, 'anteprima della copertina del progetto')
+  check('copertina del brano di prova caricata', !!(await api('GET', `/studio/projects/${project.id}`, null, token)).data.cover_url)
 } catch (err) {
-  check('ESECUZIONE', false, err.message)
+  let screen = ''
+  try { screen = await evaluate(`document.body.innerText.slice(0, 400).replace(/\s+/g, ' ')`) } catch { /* pagina non raggiungibile */ }
+  check('ESECUZIONE', false, `${err.message}${screen ? ` | a schermo: ${screen}` : ''}`)
 } finally {
+  if (project?.id) await api('DELETE', `/studio/projects/${project.id}`, null, token)
   if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' })
   else chrome.kill()
   if (process.env.E2E_PRESET) await api('PUT', '/auth/theme', { theme: null }, token)

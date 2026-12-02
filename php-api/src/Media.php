@@ -46,6 +46,58 @@ final class Media
         return self::audioDir() . '/' . $storedName;
     }
 
+    public static function coverDir(): string
+    {
+        return dirname(__DIR__) . '/data/covers';
+    }
+
+    public static function coverPath(string $storedName): string
+    {
+        return self::coverDir() . '/' . $storedName;
+    }
+
+    /** Firma stabile (senza scadenza) di una copertina caricata: cambia solo quando cambia il file. */
+    private static function coverSig(string $scope, int $id, string $storedName): string
+    {
+        $mac = hash_hmac('sha256', "$scope:$id:$storedName", Config::get('secret_key'), true);
+        return rtrim(strtr(base64_encode($mac), '+/', '-_'), '=');
+    }
+
+    /** URL firmato della copertina caricata: $scope 'cover' (brano) o 'projcover' (brano di prova). */
+    public static function coverUrl(string $scope, int $id, string $storedName): string
+    {
+        $base = $scope === 'cover' ? "songs/$id" : "studio/projects/$id";
+        return Routes::appUrl() . "/api/$base/cover/image?v=" . substr($storedName, 0, 8)
+            . '&s=' . self::coverSig($scope, $id, $storedName);
+    }
+
+    /** Invia l'immagine di copertina se la firma corrisponde al file attuale. */
+    public static function serveCover(string $scope, int $id, ?string $storedName): never
+    {
+        if ($storedName === null || $storedName === '' || !is_file(self::coverPath($storedName))) {
+            Http::fail(404, 'Immagine non trovata');
+        }
+        $sig = $_GET['s'] ?? null;
+        if (!is_string($sig) || !hash_equals(self::coverSig($scope, $id, $storedName), $sig)) {
+            Http::fail(403, 'Link non valido');
+        }
+        $path = self::coverPath($storedName);
+        $info = @getimagesize($path);
+        $mime = is_array($info) ? ($info['mime'] ?? null) : null;
+        if (!in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+            Http::fail(404, 'Immagine non trovata');
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($path));
+        header('Cache-Control: private, max-age=2592000, immutable');
+        header('X-Content-Type-Options: nosniff');
+        readfile($path);
+        exit;
+    }
+
     public static function studioDir(): string
     {
         return dirname(__DIR__) . '/data/studio';

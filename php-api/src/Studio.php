@@ -139,6 +139,7 @@ final class Studio
             'created_by' => Routes::username((int)$p['created_by_id']),
             'song_id' => self::n($p['song_id']),
             'has_lyrics' => trim((string)($p['lyrics'] ?? '')) !== '',
+            'cover_url' => empty($p['cover_image']) ? null : Media::coverUrl('projcover', (int)$p['id'], $p['cover_image']),
             'take_count' => (int)$take['n'],
             'total_bytes' => (int)$take['bytes'],
             'created_at' => Db::iso($p['created_at']),
@@ -329,6 +330,7 @@ final class Studio
             Http::fail(400, 'Categoria non valida');
         }
         $pdo = Db::pdo();
+        $copied = null;   // copia della copertina, da togliere se la transazione fallisce
         $pdo->exec('BEGIN IMMEDIATE');
         try {
             $pr = self::project($p['pid']);
@@ -348,6 +350,14 @@ final class Studio
                 [$artist, $title, $b['category'], $hasLyrics ? $pr['lyrics'] : null, $hasLyrics ? 'manual' : null,
                  $user['id'], $user['id'], $now, $now]
             );
+            // La copertina caricata del brano di prova diventa quella del brano (copia: il progetto tiene la sua)
+            if (!empty($pr['cover_image']) && is_file(Media::coverPath($pr['cover_image']))) {
+                $copy = bin2hex(random_bytes(16));
+                if (@copy(Media::coverPath($pr['cover_image']), Media::coverPath($copy))) {
+                    $copied = $copy;
+                    Db::exec('UPDATE song SET cover_image = ? WHERE id = ?', [$copy, $songId]);
+                }
+            }
             Db::exec(
                 "UPDATE studio_project SET status = 'promosso', song_id = ?, updated_at = ?, last_activity_at = ? WHERE id = ?",
                 [$songId, $now, $now, $pr['id']]
@@ -355,6 +365,7 @@ final class Studio
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {
             $pdo->exec('ROLLBACK');
+            Routes::removeCoverFile($copied);
             throw $e;
         }
         Notify::event('promoted', 'song', $songId, $user, ['title' => $title, 'url' => "/songs/$songId"]);
@@ -375,6 +386,7 @@ final class Studio
         Db::exec('DELETE FROM studio_project_comment WHERE project_id = ?', [$pr['id']]);
         Db::exec('DELETE FROM studio_project_video WHERE project_id = ?', [$pr['id']]);
         Db::exec('DELETE FROM studio_project WHERE id = ?', [$pr['id']]);
+        Routes::removeCoverFile($pr['cover_image'] ?? null);
         Http::send(null, 204);
     }
 
@@ -639,6 +651,36 @@ final class Studio
             Http::fail(403, 'Link non valido o scaduto');
         }
         Media::stream($t, ($_GET['dl'] ?? '') === '1', Media::studioDir(), $t['mime']);
+    }
+
+    // ── Copertina caricata ───────────────────────────────────────────────────
+
+    public static function uploadCoverImage(array $p, array $user): void
+    {
+        $pr = self::project($p['pid']);
+        $stored = Routes::coverUpload();
+        try {
+            Db::exec('UPDATE studio_project SET cover_image = ?, updated_at = ? WHERE id = ?', [$stored, Db::now(), $pr['id']]);
+        } catch (Throwable $e) {
+            Routes::removeCoverFile($stored);
+            throw $e;
+        }
+        Routes::removeCoverFile($pr['cover_image'] ?? null);
+        Http::send(self::projectOut(self::project($p['pid'])));
+    }
+
+    public static function deleteCoverImage(array $p, array $user): void
+    {
+        $pr = self::project($p['pid']);
+        Db::exec('UPDATE studio_project SET cover_image = NULL, updated_at = ? WHERE id = ?', [Db::now(), $pr['id']]);
+        Routes::removeCoverFile($pr['cover_image'] ?? null);
+        Http::send(self::projectOut(self::project($p['pid'])));
+    }
+
+    public static function coverImage(array $p, ?array $user): void
+    {
+        $pr = self::project($p['pid']);
+        Media::serveCover('projcover', (int)$pr['id'], $pr['cover_image'] ?? null);
     }
 
     // ── Marker ───────────────────────────────────────────────────────────────
@@ -967,6 +1009,7 @@ final class Studio
         $songId = (int)$p['id'];
         $pdo = Db::pdo();
         $moved = [];   // [da, a] dei file spostati, per il ripristino
+        $oldCover = null;
         $pdo->exec('BEGIN IMMEDIATE');
         try {
             $song = Db::one('SELECT * FROM song WHERE id = ?', [$songId]);
@@ -979,6 +1022,9 @@ final class Studio
             $now = Db::now();
             $hasLyrics = trim((string)$song['lyrics']) !== '';
             $pr = Db::one('SELECT * FROM studio_project WHERE song_id = ?', [$songId]);
+            if ($pr !== null && !empty($song['cover_image'])) {
+                $oldCover = $pr['cover_image'] ?? null;   // sostituita da quella del brano: il file si toglie a fine transazione
+            }
             if ($pr !== null) {
                 Db::exec(
                     "UPDATE studio_project SET song_id = NULL, status = 'idea', lyrics = ?, updated_at = ?, last_activity_at = ? WHERE id = ?",
@@ -1040,12 +1086,18 @@ final class Studio
                 );
             }
 
+            // Copertina caricata: il file resta dov'e', cambia solo il proprietario
+            if (!empty($song['cover_image'])) {
+                Db::exec('UPDATE studio_project SET cover_image = ? WHERE id = ?', [$song['cover_image'], $pid]);
+            }
+
             Db::exec('DELETE FROM comment WHERE song_id = ?', [$songId]);
             Db::exec('DELETE FROM songlike WHERE song_id = ?', [$songId]);
             Db::exec('DELETE FROM song_video WHERE song_id = ?', [$songId]);
             Db::exec('DELETE FROM song_audio WHERE song_id = ?', [$songId]);
             Db::exec('DELETE FROM song WHERE id = ?', [$songId]);
             $pdo->exec('COMMIT');
+            Routes::removeCoverFile($oldCover);
         } catch (Throwable $e) {
             $pdo->exec('ROLLBACK');
             foreach (array_reverse($moved) as [$from, $to]) {

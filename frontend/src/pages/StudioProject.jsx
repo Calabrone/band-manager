@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Archive, ArchiveRestore, ArrowLeft, Circle, FileText, Layers, MapPin, Maximize2, MessageSquare, Music, Pencil, Rocket, Scissors, Share2, Trash2, Upload, Video } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, Circle, FileText, Image as ImageIcon, Layers, MapPin, Maximize2, MessageSquare, Music, Pencil, Rocket, Scissors, Share2, Trash2, Upload, Video } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import BottomNav from '../components/BottomNav'
 import CommentSection from '../components/CommentSection'
 import ConfirmDialog from '../components/ConfirmDialog'
+import CoverPicker from '../components/CoverPicker'
 import LyricsView from '../components/LyricsView'
 import { VideoSection } from '../components/SongMedia'
 import Teleprompter from '../components/Teleprompter'
@@ -99,6 +100,7 @@ export default function StudioProject() {
   const [notFound, setNotFound] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [promoting, setPromoting] = useState(false)
+  const [pickingCover, setPickingCover] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   // Link condiviso: ?tab= oppure scheda dedotta da ?focus=take-|video-|comment-<id>
@@ -195,6 +197,7 @@ export default function StudioProject() {
     { icon: Share2, label: `Condividi la scheda ${TAB_LABELS[tab]}`, onClick: () => share({
       kind: 'projectTab', ctx: { ...shareCtx, label: TAB_LABELS[tab] }, path: shareCtx.path, params: { tab },
     }) },
+    { icon: ImageIcon, label: 'Cambia copertina', onClick: () => setPickingCover(true) },
     { icon: Pencil, label: 'Modifica', onClick: () => navigate(`/studio/${pid}/edit`), hidden: !canManage },
     { icon: Archive, label: 'Archivia', onClick: () => changeStatus('archiviato'), hidden: !canChangeStatus },
     { icon: ArchiveRestore, label: 'Ripristina', onClick: () => changeStatus('idea'), hidden: !(canManage && archived) },
@@ -219,6 +222,19 @@ export default function StudioProject() {
       </header>
 
       <div className="p-4 space-y-3">
+        <button
+          type="button"
+          onClick={() => setPickingCover(true)}
+          data-testid="project-cover"
+          className="flex items-center gap-3 text-left"
+        >
+          <span className="w-16 h-16 rounded-xl overflow-hidden bg-gray-800 flex items-center justify-center flex-shrink-0">
+            {project.cover_url
+              ? <img src={project.cover_url} alt="" className="w-full h-full object-cover" />
+              : <Music className="w-6 h-6 text-gray-600" />}
+          </span>
+          <span className="text-xs text-brand-400">{project.cover_url ? 'Cambia copertina' : 'Aggiungi copertina'}</span>
+        </button>
         {canChangeStatus ? (
           <StatusStepper status={project.status} canManage onChange={changeStatus} />
         ) : (
@@ -367,6 +383,14 @@ export default function StudioProject() {
         />
       )}
       <BottomNav />
+
+      {pickingCover && (
+        <CoverPicker
+          project={project}
+          onChanged={(data) => setProject((p) => ({ ...p, ...data }))}
+          onClose={() => setPickingCover(false)}
+        />
+      )}
     </div>
   )
 }

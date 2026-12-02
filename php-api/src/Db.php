@@ -94,14 +94,14 @@ final class Db
 
     private static function init(PDO $pdo): void
     {
-        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 9) {
+        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 10) {
             return;
         }
         $pdo->exec('BEGIN IMMEDIATE');
         try {
             // Un'altra richiesta puo' aver inizializzato mentre aspettavamo il lock.
             $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
-            if ($version >= 9) {
+            if ($version >= 10) {
                 $pdo->exec('COMMIT');
                 return;
             }
@@ -129,7 +129,8 @@ final class Db
             self::migrateV7($pdo);
             self::migrateV8($pdo);
             self::migrateV9($pdo);
-            $pdo->exec('PRAGMA user_version=9');
+            self::migrateV10($pdo);
+            $pdo->exec('PRAGMA user_version=10');
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {
             $pdo->exec('ROLLBACK');
@@ -327,6 +328,24 @@ final class Db
         } catch (Throwable $e) {
             // colonna gia' presente
         }
+    }
+
+    /** v10: copertina caricata (cover e brani di prova) e sorgente scelta per la copertina delle cover. */
+    private static function migrateV10(PDO $pdo): void
+    {
+        foreach ([
+            'ALTER TABLE song ADD COLUMN cover_image TEXT',
+            'ALTER TABLE song ADD COLUMN cover_pref TEXT',
+            'ALTER TABLE studio_project ADD COLUMN cover_image TEXT',
+        ] as $ddl) {
+            try {
+                $pdo->exec($ddl);
+            } catch (Throwable $e) {
+                // colonna gia' presente
+            }
+        }
+        // Chi aveva scelto un video (possibile solo senza copertina Genius) mantiene la scelta
+        $pdo->exec("UPDATE song SET cover_pref = 'video' WHERE cover_pref IS NULL AND cover_video_id IS NOT NULL AND (cover_url IS NULL OR cover_url = '')");
     }
 
     private static function schema(): array

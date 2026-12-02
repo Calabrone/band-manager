@@ -23,8 +23,12 @@ function ProjectCard({ project, onOpen }) {
   return (
     <div
       onClick={onOpen}
-      className="px-4 py-3 bg-gray-900 border-b border-gray-800 active:bg-gray-800 cursor-pointer select-none"
+      className="flex gap-3 px-4 py-3 bg-gray-900 border-b border-gray-800 active:bg-gray-800 cursor-pointer select-none"
     >
+      {project.cover_url && (
+        <img src={project.cover_url} alt="" className="w-12 h-12 rounded-lg object-cover bg-gray-800 flex-shrink-0" />
+      )}
+      <div className="flex-1 min-w-0">
       <div className="flex items-start justify-between gap-3">
         <p className="text-white font-medium text-sm truncate">{project.title}</p>
         <span className="text-[11px] text-gray-500 whitespace-nowrap mt-0.5">{timeAgo(project.last_activity_at)}</span>
@@ -36,6 +40,7 @@ function ProjectCard({ project, onOpen }) {
         <span>· {project.created_by}</span>
         {project.bpm && <span>· {project.bpm} BPM</span>}
         {project.music_key && <span>· {project.music_key}</span>}
+      </div>
       </div>
     </div>
   )

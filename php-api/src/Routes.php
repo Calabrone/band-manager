@@ -30,6 +30,9 @@ final class Routes
             ['DELETE', '#^/songs/(?<id>\d+)$#', 'deleteSong', 'user'],
             ['PUT', '#^/songs/(?<id>\d+)/category$#', 'changeCategory', 'user'],
             ['PUT', '#^/songs/(?<id>\d+)/cover$#', 'setCover', 'user'],
+            ['POST', '#^/songs/(?<id>\d+)/cover/image$#', 'uploadCoverImage', 'user'],
+            ['DELETE', '#^/songs/(?<id>\d+)/cover/image$#', 'deleteCoverImage', 'user'],
+            ['GET', '#^/songs/(?<id>\d+)/cover/image$#', 'coverImage', 'none'],
             ['POST', '#^/songs/(?<id>\d+)/enrich$#', 'enrichSong', 'user'],
             ['PUT', '#^/songs/(?<id>\d+)/lyrics$#', 'updateLyrics', 'user'],
             ['POST', '#^/songs/(?<id>\d+)/lyrics/ocr$#', 'ocrLyrics', 'user'],
@@ -81,6 +84,9 @@ final class Routes
             ['DELETE', '#^/studio/takes/(?<tid>\d+)/comments/(?<cid>\d+)$#', 'Studio::deleteComment', 'user'],
 
             ['PUT', '#^/studio/projects/(?<pid>\d+)/lyrics$#', 'Studio::updateLyrics', 'user'],
+            ['POST', '#^/studio/projects/(?<pid>\d+)/cover/image$#', 'Studio::uploadCoverImage', 'user'],
+            ['DELETE', '#^/studio/projects/(?<pid>\d+)/cover/image$#', 'Studio::deleteCoverImage', 'user'],
+            ['GET', '#^/studio/projects/(?<pid>\d+)/cover/image$#', 'Studio::coverImage', 'none'],
             ['POST', '#^/studio/projects/(?<pid>\d+)/lyrics/ocr$#', 'Studio::ocrLyrics', 'user'],
             ['GET', '#^/studio/projects/(?<pid>\d+)/comments$#', 'Studio::listProjectComments', 'user'],
             ['POST', '#^/studio/projects/(?<pid>\d+)/comments$#', 'Studio::createProjectComment', 'user'],
@@ -265,6 +271,45 @@ final class Routes
         return null;
     }
 
+    /**
+     * Sorgente della copertina: la scelta dell'utente (`cover_pref`: upload, official, video) se quella sorgente
+     * esiste, altrimenti automatica: immagine caricata, copertina ufficiale (Genius), miniatura del video.
+     */
+    private static function coverOut(array $s): array
+    {
+        $uploaded = !empty($s['cover_image']);
+        $official = !empty($s['cover_url']);
+        $chosen = $s['cover_video_id'] === null ? null : (int)$s['cover_video_id'];
+        $pref = $s['cover_pref'] ?? null;
+        $video = self::videoCover((int)$s['id'], $chosen) ?? '';
+        $source = null;
+        if ($pref === 'upload' && $uploaded) {
+            $source = 'upload';
+        } elseif ($pref === 'official' && $official) {
+            $source = 'official';
+        } elseif ($pref === 'video' && $video !== '') {
+            $source = 'video';
+        }
+        if ($source === null) {
+            $source = $uploaded ? 'upload' : ($official ? 'official' : ($video !== '' ? 'video' : null));
+        }
+        $url = match ($source) {
+            'upload' => Media::coverUrl('cover', (int)$s['id'], $s['cover_image']),
+            'official' => $s['cover_url'],
+            'video' => $video,
+            default => null,
+        };
+        return [
+            'cover_url' => $url,
+            'cover_source' => $source,
+            'cover_from_video' => $source === 'video',
+            'cover_pref' => in_array($pref, ['upload', 'official', 'video'], true) ? $pref : 'auto',
+            'cover_uploaded' => $uploaded,
+            'has_official_cover' => $official,
+            'has_video_cover' => $video !== '',
+        ];
+    }
+
     /** Errore 409 se esiste gia' un brano con lo stesso artista e titolo (senza badare a maiuscole e spazi). */
     public static function assertNotDuplicate(string $artist, string $title, ?int $exceptId = null): void
     {
@@ -293,8 +338,7 @@ final class Routes
             'chords_url' => $s['chords_url'],
             'chords_text' => $s['chords_text'],
             'youtube_url' => $s['youtube_url'],
-            'cover_url' => $s['cover_url'] ?: self::videoCover((int)$s['id'], $s['cover_video_id'] === null ? null : (int)$s['cover_video_id']),
-            'cover_from_video' => !$s['cover_url'],
+            ...self::coverOut($s),
             'cover_video_id' => $s['cover_video_id'] === null ? null : (int)$s['cover_video_id'],
             'unverified' => (bool)(int)($s['unverified'] ?? 0),
             'studio_project_id' => ($sp = Db::one('SELECT id FROM studio_project WHERE song_id = ?', [(int)$s['id']])) === null ? null : (int)$sp['id'],
@@ -659,27 +703,123 @@ final class Routes
         Http::send(self::songOut(self::song($p['id'])));
     }
 
-    /** Sceglie il video di prova da cui prendere la copertina (video_id null = il piu' recente). */
+    /**
+     * Sceglie la sorgente della copertina: { source: auto|upload|official|video, video_id? }.
+     * Senza `source` vale il vecchio formato { video_id }: un video (null = automatica).
+     */
     private static function setCover(array $p, array $user): void
     {
-        $b = Http::body(['video_id' => '?int']);
-        self::song($p['id']);
-        if ($b['video_id'] !== null) {
-            $v = Db::one('SELECT * FROM song_video WHERE id = ? AND song_id = ?', [$b['video_id'], $p['id']]);
-            if ($v === null) {
-                Http::fail(404, 'Video non trovato');
-            }
-            if (self::videoThumb($v) === null) {
-                Http::fail(400, 'Questo video non ha una miniatura utilizzabile');
-            }
+        $b = Http::body(['video_id' => '?int', 'source' => '?string']);
+        $song = self::song($p['id']);
+        $source = $b['source'] ?? ($b['video_id'] !== null ? 'video' : 'auto');
+        if (!in_array($source, ['auto', 'upload', 'official', 'video'], true)) {
+            Http::fail(400, 'Sorgente della copertina non valida');
         }
-        Db::exec('UPDATE song SET cover_video_id = ? WHERE id = ?', [$b['video_id'], $p['id']]);
+        if ($source === 'upload' && empty($song['cover_image'])) {
+            Http::fail(400, 'Nessuna immagine caricata');
+        }
+        if ($source === 'official' && empty($song['cover_url'])) {
+            Http::fail(400, 'Il brano non ha una copertina ufficiale');
+        }
+        $videoId = null;
+        if ($source === 'video') {
+            if ($b['video_id'] !== null) {
+                $v = Db::one('SELECT * FROM song_video WHERE id = ? AND song_id = ?', [$b['video_id'], $p['id']]);
+                if ($v === null) {
+                    Http::fail(404, 'Video non trovato');
+                }
+                if (self::videoThumb($v) === null) {
+                    Http::fail(400, 'Questo video non ha una miniatura utilizzabile');
+                }
+                $videoId = (int)$b['video_id'];
+            } elseif (self::videoCover((int)$p['id']) === null) {
+                Http::fail(400, 'Nessun video con una miniatura');
+            }
+        } elseif ($source !== 'auto') {
+            // si ricorda il video scelto in precedenza
+            $videoId = $song['cover_video_id'] === null ? null : (int)$song['cover_video_id'];
+        }
+        Db::exec(
+            'UPDATE song SET cover_pref = ?, cover_video_id = ? WHERE id = ?',
+            [$source === 'auto' ? null : $source, $videoId, $p['id']]
+        );
         Http::send(self::songOut(self::song($p['id'])));
+    }
+
+    /** Valida l'immagine di copertina (campo `image`), la salva in data/covers e ritorna il nome casuale del file. */
+    public static function coverUpload(): string
+    {
+        $tooBig = 'Immagine troppo grande (max ' . (int)(self::COVER_MAX_BYTES / 1048576) . ' MB)';
+        if ($_FILES === [] && $_POST === [] && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+            Http::fail(413, $tooBig);
+        }
+        $f = $_FILES['image'] ?? null;
+        if (!is_array($f) || is_array($f['name'] ?? null)) {
+            Http::fail(422, 'Campo obbligatorio mancante: image');
+        }
+        if (in_array($f['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true) || (int)$f['size'] > self::COVER_MAX_BYTES) {
+            Http::fail(413, $tooBig);
+        }
+        if ($f['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'])) {
+            Http::fail(400, 'Upload non riuscito, riprova');
+        }
+        // Tipo deciso dai byte, non dall'estensione
+        $info = @getimagesize($f['tmp_name']);
+        if (!is_array($info) || !isset(self::OCR_TYPES[$info[2]])) {
+            Http::fail(400, 'Formato non supportato (ammessi: JPEG, PNG, WebP)');
+        }
+        $dir = Media::coverDir();
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            Http::fail(500, 'Cartella delle copertine non disponibile');
+        }
+        $stored = bin2hex(random_bytes(16));   // nessuna estensione: il file non e' mai eseguibile
+        if (!move_uploaded_file($f['tmp_name'], Media::coverPath($stored))) {
+            Http::fail(500, 'Salvataggio del file non riuscito');
+        }
+        return $stored;
+    }
+
+    public static function removeCoverFile(?string $stored): void
+    {
+        if ($stored !== null && $stored !== '') {
+            @unlink(Media::coverPath($stored));
+        }
+    }
+
+    private static function uploadCoverImage(array $p, array $user): void
+    {
+        $song = self::song($p['id']);
+        $stored = self::coverUpload();
+        try {
+            Db::exec('UPDATE song SET cover_image = ?, cover_pref = NULL WHERE id = ?', [$stored, $p['id']]);
+        } catch (Throwable $e) {
+            self::removeCoverFile($stored);
+            throw $e;
+        }
+        self::removeCoverFile($song['cover_image']);
+        Http::send(self::songOut(self::song($p['id'])));
+    }
+
+    private static function deleteCoverImage(array $p, array $user): void
+    {
+        $song = self::song($p['id']);
+        Db::exec(
+            "UPDATE song SET cover_image = NULL, cover_pref = CASE WHEN cover_pref = 'upload' THEN NULL ELSE cover_pref END WHERE id = ?",
+            [$p['id']]
+        );
+        self::removeCoverFile($song['cover_image']);
+        Http::send(self::songOut(self::song($p['id'])));
+    }
+
+    private static function coverImage(array $p, ?array $user): void
+    {
+        $song = self::song($p['id']);
+        Media::serveCover('cover', (int)$p['id'], $song['cover_image']);
     }
 
     private static function deleteSong(array $p, array $user): void
     {
-        self::song($p['id']);
+        $song = self::song($p['id']);
         Notify::forget('song', $p['id']);
         Db::exec('DELETE FROM comment WHERE song_id = ?', [$p['id']]);
         Db::exec('DELETE FROM songlike WHERE song_id = ?', [$p['id']]);
@@ -689,6 +829,7 @@ final class Routes
         }
         Db::exec('DELETE FROM song_audio WHERE song_id = ?', [$p['id']]);
         Db::exec('DELETE FROM song WHERE id = ?', [$p['id']]);
+        self::removeCoverFile($song['cover_image']);
         // Il brano di prova promosso torna "Pronto", con tutti i suoi contenuti
         Db::exec(
             "UPDATE studio_project SET song_id = NULL, status = 'pronto', updated_at = ? WHERE song_id = ?",
@@ -729,6 +870,7 @@ final class Routes
     // ── Testo (manuale e OCR) ────────────────────────────────────────────────
 
     public const LYRICS_MAX = 30000;
+    private const COVER_MAX_BYTES = 2097152;
     private const OCR_MAX_BYTES = 4194304;
     private const OCR_TYPES = [IMAGETYPE_JPEG => 'image/jpeg', IMAGETYPE_PNG => 'image/png', IMAGETYPE_WEBP => 'image/webp'];
 

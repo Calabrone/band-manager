@@ -1,50 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Camera, Loader2, RefreshCw, Save, Wand2 } from 'lucide-react'
+import { ArrowLeft, Camera, Images, RefreshCw, Save, Wand2 } from 'lucide-react'
 import client from '../api/client'
 import ConfirmDialog from '../components/ConfirmDialog'
 import ChordPicker from '../components/ChordPicker'
 import WordChordSheet from '../components/WordChordSheet'
 import LyricsView from '../components/LyricsView'
+import ScanPagesSheet from '../components/ScanPagesSheet'
 import { fromChordSheet, hasChordSheetLines, normalizeText, parse, setChord, usedChords } from '../lib/chordpro'
 
 const MAX_CHARS = 30000
-const SCAN_MAX_SIDE = 2000
-const SCAN_MAX_BYTES = 4 * 1024 * 1024
-
-function loadImage(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
-    const img = new Image()
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      resolve(img)
-    }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      reject(new Error('Immagine non leggibile'))
-    }
-    img.src = url
-  })
-}
-
-// Le foto dei telefoni pesano troppo: lato lungo a 2000 px e JPEG, abbassando la qualità finché serve
-async function shrinkImage(file) {
-  const img = await loadImage(file)
-  const scale = Math.min(1, SCAN_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
-  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
-  const ctx = canvas.getContext('2d')
-  ctx.fillStyle = '#fff'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-  for (const quality of [0.85, 0.7, 0.5]) {
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
-    if (blob && blob.size <= SCAN_MAX_BYTES) return blob
-  }
-  throw new Error('Immagine troppo grande')
-}
 
 export default function LyricsEdit() {
   // Stesso editor per le cover (/songs/:id/lyrics) e per i brani di prova (/studio/:pid/lyrics)
@@ -53,7 +18,8 @@ export default function LyricsEdit() {
   const apiBase = inStudio ? `/studio/projects/${pid}` : `/songs/${id}`
   const backPath = inStudio ? `/studio/${pid}` : `/songs/${id}`
   const navigate = useNavigate()
-  const fileRef = useRef(null)
+  const cameraRef = useRef(null)
+  const galleryRef = useRef(null)
 
   const [song, setSong] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -62,7 +28,7 @@ export default function LyricsEdit() {
   const [mode, setMode] = useState('text') // 'text' | 'chords'
   const [target, setTarget] = useState(null) // parola toccata in modalità accordi
   const [ocrAvailable, setOcrAvailable] = useState(false)
-  const [scanning, setScanning] = useState(false)
+  const [scanFiles, setScanFiles] = useState(null) // immagini scelte: aprono il pannello delle pagine
   const [scanned, setScanned] = useState(null) // testo letto dalla foto, in attesa di "sostituisci o aggiungi"
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -119,27 +85,22 @@ export default function LyricsEdit() {
     }
   }
 
-  async function handleScan(e) {
-    const file = e.target.files?.[0]
+  function pickScanFiles(e) {
+    const files = Array.from(e.target.files || [])
     e.target.value = '' // la stessa foto si può riscegliere
-    if (!file) return
+    if (files.length === 0) return
     setError('')
     setNotice('')
-    setScanning(true)
-    try {
-      const blob = await shrinkImage(file)
-      const form = new FormData()
-      form.append('image', blob, 'scan.jpg')
-      const { data } = await client.post(`${apiBase}/lyrics/ocr`, form, { timeout: 120000 })
-      // Rete di sicurezza: accordi all'italiana o rimasti sulla riga sopra
-      const result = normalizeText(fromChordSheet(data.text))
-      if (text.trim() === '') applyScan(result, 'replace')
-      else setScanned(result)
-    } catch (err) {
-      setError(err.response?.data?.detail || err.message || 'Scansione non riuscita')
-    } finally {
-      setScanning(false)
-    }
+    setScanFiles(files)
+  }
+
+  // Testi di tutte le pagine, già uniti nell'ordine della lista
+  function handleScanResult(joined) {
+    setScanFiles(null)
+    // Rete di sicurezza: accordi all'italiana o rimasti sulla riga sopra
+    const result = normalizeText(fromChordSheet(joined))
+    if (text.trim() === '') applyScan(result, 'replace')
+    else setScanned(result)
   }
 
   function applyScan(result, how) {
@@ -147,7 +108,7 @@ export default function LyricsEdit() {
     setText(next.slice(0, MAX_CHARS))
     setScanned(null)
     setMode('text')
-    setNotice('Testo letto dalla foto: controllalo e correggilo prima di salvare.')
+    setNotice('Testo letto dalle foto: controllalo e correggilo prima di salvare.')
   }
 
   function wordAt(t) {
@@ -217,14 +178,21 @@ export default function LyricsEdit() {
             <div className="flex flex-wrap gap-2">
               {ocrAvailable && (
                 <>
-                  <input ref={fileRef} type="file" accept="image/*" onChange={handleScan} className="hidden" />
+                  <input ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={pickScanFiles} className="hidden" />
+                  <input ref={galleryRef} type="file" accept="image/*" multiple onChange={pickScanFiles} className="hidden" />
                   <button
-                    onClick={() => fileRef.current?.click()}
-                    disabled={scanning}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-medium disabled:opacity-60"
+                    onClick={() => cameraRef.current?.click()}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-medium"
                   >
-                    {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
-                    {scanning ? 'Lettura della foto…' : 'Scansiona foto'}
+                    <Camera className="w-4 h-4" />
+                    Fotocamera
+                  </button>
+                  <button
+                    onClick={() => galleryRef.current?.click()}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-medium"
+                  >
+                    <Images className="w-4 h-4" />
+                    Galleria
                   </button>
                 </>
               )}
@@ -303,6 +271,15 @@ export default function LyricsEdit() {
           word={wordAt(target)}
           onPick={pickChord}
           onClose={() => setTarget(null)}
+        />
+      )}
+
+      {scanFiles !== null && (
+        <ScanPagesSheet
+          initialFiles={scanFiles}
+          apiBase={apiBase}
+          onResult={handleScanResult}
+          onClose={() => setScanFiles(null)}
         />
       )}
 

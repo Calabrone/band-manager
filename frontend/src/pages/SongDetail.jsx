@@ -193,15 +193,12 @@ export default function SongDetail() {
               <Music className="w-8 h-8 text-gray-600" />
             )}
           </div>
-          {/* Senza copertina ufficiale la si prende da un video delle prove */}
-          {song.cover_from_video && (
-            <button
-              onClick={() => setPickingCover(true)}
-              className="mt-1 w-full text-center text-[11px] text-brand-400 hover:text-brand-300"
-            >
-              Cambia copertina
-            </button>
-          )}
+          <button
+            onClick={() => setPickingCover(true)}
+            className="mt-1 w-full text-center text-[11px] text-brand-400 hover:text-brand-300"
+          >
+            Cambia copertina
+          </button>
         </div>
         <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
           <span className={`self-start text-xs px-2 py-0.5 rounded-full ${CATEGORY_COLORS[song.category]}`}>
@@ -349,7 +346,7 @@ export default function SongDetail() {
       {pickingCover && (
         <CoverPicker
           song={song}
-          onChanged={(updated) => { setSong(updated); setPickingCover(false) }}
+          onChanged={setSong}
           onClose={() => setPickingCover(false)}
         />
       )}
