@@ -350,6 +350,18 @@ try {
   check('testa a sinistra tenuta: «indietro» (−1 s)', (await text(tid('tp-flash'))) === '−1 s')
   await evaluate('window.__roll = 0')
   await sleep(600)
+  // In riproduzione la barra dei comandi si nasconde e un gesto non la deve riaprire
+  await click(tid('tp-play'))
+  await waitFor(`document.querySelector('[data-testid="tp-controls"]').dataset.visible === 'false'`, 5000, 'barra nascosta in riproduzione')
+  const n2 = await gcount()
+  await evaluate('window.__roll = -25')
+  await waitFor(`document.querySelector('[data-testid="gesture-indicator"]').dataset.count === '${n2 + 1}'`, 2000, 'gesto in riproduzione')
+  await evaluate('window.__roll = 0')
+  await sleep(300)
+  check('gesto in riproduzione: la barra dei comandi resta nascosta',
+    (await evaluate(`document.querySelector('[data-testid="tp-controls"]').dataset.visible`)) === 'false')
+  await key(' ')
+  await sleep(600)
   // Testa che segue il ritmo (±10°) e colpi brevi: nessun comando
   const n1 = await gcount()
   await evaluate('window.__roll = 10'); await sleep(250); await evaluate('window.__roll = -10'); await sleep(250)

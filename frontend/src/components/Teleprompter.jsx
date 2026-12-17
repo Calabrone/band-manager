@@ -361,11 +361,12 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
     touchUi()
   }
 
-  function nudge(delta) {
+  // quiet: comando a mani libere (gesto) — basta l'etichetta sul testo, la barra resta nascosta
+  function nudge(delta, quiet = false) {
     if (movedByHand()) seekFromScroll()
     seekTo(clockRef.current.time() + delta)
     showFlash(`${delta > 0 ? '+' : '−'}${Math.abs(delta) / 1000} s`)
-    touchUi()
+    if (!quiet) touchUi()
   }
 
   function toAttack() {
@@ -383,7 +384,7 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
     touchUi()
   }
 
-  function changeSpeed(delta) {
+  function changeSpeed(delta, quiet = false) {
     const next = clamp(speed + delta, SPEED)
     setSpeed(next)
     store(speedKey, JSON.stringify({ v: next, at: new Date().toISOString() }))
@@ -394,7 +395,7 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
       if (s.value !== null) onSpeedSaveRef.current?.(s.value)
       s.value = null
     }, SPEED_SAVE_MS)
-    touchUi()
+    if (!quiet) touchUi()
   }
 
   function changeMode(next) {
@@ -490,9 +491,9 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
 
   gestureRef.current = (dir) => {
     const sign = dir === 'fwd' ? 1 : -1
-    if (mode === 'timed') nudge(sign * NUDGE_MS)
+    if (mode === 'timed') nudge(sign * NUDGE_MS, true)
     else {
-      changeSpeed(sign * SPEED.step)
+      changeSpeed(sign * SPEED.step, true)
       showFlash(`${clamp(speed + sign * SPEED.step, SPEED)} righe/min`)
     }
   }
@@ -555,6 +556,8 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
           uiVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onClick={(e) => e.stopPropagation()}
+        data-testid="tp-controls"
+        data-visible={uiVisible}
       >
         <div className="flex items-center justify-center gap-2 mb-2">
           <p className="text-center text-[11px] text-gray-500">
