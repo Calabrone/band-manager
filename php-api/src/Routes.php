@@ -36,6 +36,9 @@ final class Routes
             ['POST', '#^/songs/(?<id>\d+)/enrich$#', 'enrichSong', 'user'],
             ['PUT', '#^/songs/(?<id>\d+)/lyrics$#', 'updateLyrics', 'user'],
             ['POST', '#^/songs/(?<id>\d+)/lyrics/ocr$#', 'ocrLyrics', 'user'],
+            ['PUT', '#^/songs/(?<id>\d+)/timing$#', 'updateTiming', 'user'],
+            ['PUT', '#^/songs/(?<id>\d+)/tp-speed$#', 'updateTpSpeed', 'user'],
+            ['GET', '#^/songs/(?<id>\d+)/timing/lrclib$#', 'searchLrclib', 'user'],
 
             ['GET', '#^/songs/(?<id>\d+)/comments$#', 'listComments', 'user'],
             ['POST', '#^/songs/(?<id>\d+)/comments$#', 'createComment', 'user'],
@@ -84,6 +87,8 @@ final class Routes
             ['DELETE', '#^/studio/takes/(?<tid>\d+)/comments/(?<cid>\d+)$#', 'Studio::deleteComment', 'user'],
 
             ['PUT', '#^/studio/projects/(?<pid>\d+)/lyrics$#', 'Studio::updateLyrics', 'user'],
+            ['PUT', '#^/studio/projects/(?<pid>\d+)/timing$#', 'Studio::updateTiming', 'user'],
+            ['PUT', '#^/studio/projects/(?<pid>\d+)/tp-speed$#', 'Studio::updateTpSpeed', 'user'],
             ['POST', '#^/studio/projects/(?<pid>\d+)/cover/image$#', 'Studio::uploadCoverImage', 'user'],
             ['DELETE', '#^/studio/projects/(?<pid>\d+)/cover/image$#', 'Studio::deleteCoverImage', 'user'],
             ['GET', '#^/studio/projects/(?<pid>\d+)/cover/image$#', 'Studio::coverImage', 'none'],
@@ -335,6 +340,7 @@ final class Routes
             'validation_error' => $s['validation_error'],
             'lyrics' => $s['lyrics'],
             'lyrics_source' => $s['lyrics_source'] ?? null,
+            ...Timing::out($s),
             'chords_url' => $s['chords_url'],
             'chords_text' => $s['chords_text'],
             'youtube_url' => $s['youtube_url'],
@@ -900,6 +906,43 @@ final class Routes
             [$empty ? null : $lyrics, $empty ? null : 'manual', $user['id'], Db::now(), $p['id']]
         );
         Http::send(self::songOut(self::song($p['id'])));
+    }
+
+    /** Tempi delle righe per il teleprompter sincronizzato (null = cancella). Il testo non cambia. */
+    private static function updateTiming(array $p, array $user): void
+    {
+        $timing = Timing::fromBody();
+        self::song($p['id']);
+        Db::exec(
+            'UPDATE song SET lyrics_timing = ?, last_modified_by_id = ?, updated_at = ? WHERE id = ?',
+            [$timing, $user['id'], Db::now(), $p['id']]
+        );
+        Http::send(self::songOut(self::song($p['id'])));
+    }
+
+    /** Velocita' del teleprompter (righe/min) condivisa fra i dispositivi. Non tocca updated_at del brano. */
+    private static function updateTpSpeed(array $p, array $user): void
+    {
+        $speed = Timing::speedFromBody();
+        self::song($p['id']);
+        $now = Db::now();
+        Db::exec('UPDATE song SET tp_speed = ?, tp_speed_at = ? WHERE id = ?', [$speed, $now, $p['id']]);
+        Http::send(['tp_speed' => $speed, 'tp_speed_at' => Db::iso($now)]);
+    }
+
+    /** Cerca testi sincronizzati su LRCLIB per artista e titolo del brano. Non salva nulla. */
+    private static function searchLrclib(array $p, array $user): void
+    {
+        $song = self::song($p['id']);
+        if (RateLimit::tooMany('lrclib', 20, 60)) {
+            Http::fail(429, 'Troppe ricerche, riprova tra un minuto');
+        }
+        RateLimit::hit('lrclib');
+        $results = Lrclib::search((string)$song['artist'], (string)$song['title']);
+        if ($results === null) {
+            Http::fail(502, 'LRCLIB non raggiungibile, riprova più tardi');
+        }
+        Http::send(['results' => $results]);
     }
 
     /** Legge testo e accordi da una foto con un modello di visione Groq. Non salva nulla: decide l'editor. */

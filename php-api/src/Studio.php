@@ -139,6 +139,7 @@ final class Studio
             'created_by' => Routes::username((int)$p['created_by_id']),
             'song_id' => self::n($p['song_id']),
             'has_lyrics' => trim((string)($p['lyrics'] ?? '')) !== '',
+            'has_timing' => !empty($p['lyrics_timing']),
             'cover_url' => empty($p['cover_image']) ? null : Media::coverUrl('projcover', (int)$p['id'], $p['cover_image']),
             'take_count' => (int)$take['n'],
             'total_bytes' => (int)$take['bytes'],
@@ -285,6 +286,7 @@ final class Studio
         );
         $out = self::projectOut($pr);
         $out['lyrics'] = $pr['lyrics'];
+        $out += Timing::out($pr);
         $out['takes'] = array_map(fn(array $t) => self::takeOut($t), $takes);
         Http::send($out);
     }
@@ -349,6 +351,10 @@ final class Studio
                  VALUES (?, ?, ?, 1, NULL, 1, ?, ?, ?, ?, ?, ?)",
                 [$artist, $title, $b['category'], $hasLyrics ? $pr['lyrics'] : null, $hasLyrics ? 'manual' : null,
                  $user['id'], $user['id'], $now, $now]
+            );
+            Db::exec(
+                'UPDATE song SET lyrics_timing = ?, tp_speed = ?, tp_speed_at = ? WHERE id = ?',
+                [$hasLyrics ? $pr['lyrics_timing'] : null, $pr['tp_speed'], $pr['tp_speed_at'], $songId]
             );
             // La copertina caricata del brano di prova diventa quella del brano (copia: il progetto tiene la sua)
             if (!empty($pr['cover_image']) && is_file(Media::coverPath($pr['cover_image']))) {
@@ -828,6 +834,29 @@ final class Studio
         self::getProject($p, $user);
     }
 
+    /** Tempi delle righe per il teleprompter sincronizzato (null = cancella). */
+    public static function updateTiming(array $p, array $user): void
+    {
+        $timing = Timing::fromBody();
+        $pr = self::project($p['pid']);
+        $now = Db::now();
+        Db::exec(
+            'UPDATE studio_project SET lyrics_timing = ?, updated_at = ?, last_activity_at = ? WHERE id = ?',
+            [$timing, $now, $now, $pr['id']]
+        );
+        self::getProject($p, $user);
+    }
+
+    /** Velocita' del teleprompter (righe/min) condivisa fra i dispositivi. */
+    public static function updateTpSpeed(array $p, array $user): void
+    {
+        $speed = Timing::speedFromBody();
+        $pr = self::project($p['pid']);
+        $now = Db::now();
+        Db::exec('UPDATE studio_project SET tp_speed = ?, tp_speed_at = ? WHERE id = ?', [$speed, $now, $pr['id']]);
+        Http::send(['tp_speed' => $speed, 'tp_speed_at' => Db::iso($now)]);
+    }
+
     /** Legge testo e accordi da una foto. Non salva nulla: decide l'editor. */
     public static function ocrLyrics(array $p, array $user): void
     {
@@ -1036,6 +1065,20 @@ final class Studio
                     "INSERT INTO studio_project (title, status, lyrics, created_by_id, created_at, updated_at, last_activity_at)
                      VALUES (?, 'idea', ?, ?, ?, ?, ?)",
                     [$song['title'], $hasLyrics ? $song['lyrics'] : null, $song['proposed_by_id'], $now, $now, $now]
+                );
+            }
+
+            // Tempi del testo e velocita' del teleprompter seguono il testo del brano
+            if ($hasLyrics) {
+                Db::exec(
+                    'UPDATE studio_project SET lyrics_timing = ? WHERE id = ?',
+                    [$song['lyrics_timing'], $pid]
+                );
+            }
+            if ($song['tp_speed'] !== null) {
+                Db::exec(
+                    'UPDATE studio_project SET tp_speed = ?, tp_speed_at = ? WHERE id = ?',
+                    [$song['tp_speed'], $song['tp_speed_at'], $pid]
                 );
             }
 

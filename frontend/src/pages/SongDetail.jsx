@@ -13,6 +13,7 @@ import LyricsView from '../components/LyricsView'
 import Teleprompter from '../components/Teleprompter'
 import CoverPicker from '../components/CoverPicker'
 import ShareButton from '../components/ShareButton'
+import TimingLink from '../components/TimingLink'
 import { useShare } from '../lib/useShare'
 import { useDeepLink, useFocusTarget } from '../lib/useDeepLink'
 
@@ -326,6 +327,7 @@ export default function SongDetail() {
               </button>
             </div>
           </div>
+          <TimingLink to={`/songs/${id}/timing`} timing={song.lyrics_timing} />
           <LyricsView text={song.lyrics} fontSize={15} className="text-gray-300 font-sans" />
         </div>
       ) : (
@@ -361,7 +363,13 @@ export default function SongDetail() {
         />
       )}
 
-      {fullscreen && song.lyrics && <Teleprompter song={song} onClose={() => setFullscreen(false)} />}
+      {fullscreen && song.lyrics && (
+        <Teleprompter
+          song={song}
+          onClose={() => setFullscreen(false)}
+          onSpeedSave={(speed) => client.put(`/songs/${id}/tp-speed`, { speed }).catch(() => {})}
+        />
+      )}
 
       <div className="mt-8 border-t border-gray-800 pt-4 pb-4" data-share-id="comments">
         <CommentSection

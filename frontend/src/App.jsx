@@ -12,6 +12,7 @@ import Songs from './pages/Songs'
 import SongDetail from './pages/SongDetail'
 import AddEditSong from './pages/AddEditSong'
 import LyricsEdit from './pages/LyricsEdit'
+import LyricsTiming from './pages/LyricsTiming'
 import Studio from './pages/Studio'
 import StudioProject from './pages/StudioProject'
 import StudioProjectEdit from './pages/StudioProjectEdit'
@@ -53,10 +54,12 @@ function AppRoutes() {
       <Route path="/add" element={<ProtectedRoute><AddEditSong /></ProtectedRoute>} />
       <Route path="/songs/:id/edit" element={<ProtectedRoute><AddEditSong /></ProtectedRoute>} />
       <Route path="/songs/:id/lyrics" element={<ProtectedRoute><LyricsEdit /></ProtectedRoute>} />
+      <Route path="/songs/:id/timing" element={<ProtectedRoute><LyricsTiming /></ProtectedRoute>} />
       <Route path="/studio" element={<ProtectedRoute><Studio /></ProtectedRoute>} />
       <Route path="/studio/new" element={<ProtectedRoute><StudioProjectEdit /></ProtectedRoute>} />
       <Route path="/studio/:pid" element={<ProtectedRoute><StudioProject /></ProtectedRoute>} />
       <Route path="/studio/:pid/lyrics" element={<ProtectedRoute><LyricsEdit /></ProtectedRoute>} />
+      <Route path="/studio/:pid/timing" element={<ProtectedRoute><LyricsTiming /></ProtectedRoute>} />
       <Route path="/studio/:pid/edit" element={<ProtectedRoute><StudioProjectEdit /></ProtectedRoute>} />
       <Route path="/studio/:pid/record" element={<ProtectedRoute><StudioRecord /></ProtectedRoute>} />
       <Route path="/studio/:pid/takes/:tid" element={<ProtectedRoute><StudioTake /></ProtectedRoute>} />

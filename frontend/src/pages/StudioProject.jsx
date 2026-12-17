@@ -10,6 +10,7 @@ import CoverPicker from '../components/CoverPicker'
 import LyricsView from '../components/LyricsView'
 import { VideoSection } from '../components/SongMedia'
 import Teleprompter from '../components/Teleprompter'
+import TimingLink from '../components/TimingLink'
 import Menu from '../components/ui/Menu'
 import SwipeTabs from '../components/ui/SwipeTabs'
 import Tabs from '../components/ui/Tabs'
@@ -317,7 +318,10 @@ export default function StudioProject() {
               )}
             </div>
             {project.lyrics ? (
-              <LyricsView text={project.lyrics} fontSize={15} className="text-gray-300 font-sans" />
+              <>
+                <TimingLink to={`/studio/${pid}/timing`} timing={project.lyrics_timing} />
+                <LyricsView text={project.lyrics} fontSize={15} className="text-gray-300 font-sans" />
+              </>
             ) : (
               <>
                 <p className="text-sm text-gray-500 italic mb-3">Nessun testo ancora.</p>
@@ -354,7 +358,19 @@ export default function StudioProject() {
       </SwipeTabs>
 
       {fullscreen && project.lyrics && (
-        <Teleprompter song={{ id: pid, title: project.title, lyrics: project.lyrics }} storageId={`p${pid}`} onClose={() => setFullscreen(false)} />
+        <Teleprompter
+          song={{
+            id: pid,
+            title: project.title,
+            lyrics: project.lyrics,
+            lyrics_timing: project.lyrics_timing,
+            tp_speed: project.tp_speed,
+            tp_speed_at: project.tp_speed_at,
+          }}
+          storageId={`p${pid}`}
+          onClose={() => setFullscreen(false)}
+          onSpeedSave={(speed) => client.put(`/studio/projects/${pid}/tp-speed`, { speed }).catch(() => {})}
+        />
       )}
       {uploading && (
         <TakeUpload
