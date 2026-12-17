@@ -133,7 +133,8 @@ console.log('dati di prova: brano', song?.id)
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'timing-e2e-'))
 const chrome = spawn(CHROME, [
   '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(tmp, 'profile')}`,
-  '--no-first-run', '--no-default-browser-check', `--window-size=${W},${H}`, '--autoplay-policy=no-user-gesture-required', 'about:blank',
+  '--no-first-run', '--no-default-browser-check', `--window-size=${W},${H}`, '--autoplay-policy=no-user-gesture-required',
+  '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', 'about:blank',
 ], { stdio: 'ignore' })
 
 const seedStorage = () => evaluate(`localStorage.clear(); sessionStorage.clear(); localStorage.setItem('band_token', ${q(token)}); localStorage.setItem('band_user', ${q(JSON.stringify(login.data.user))}); localStorage.setItem('band_onboarding_' + ${login.data.user.id}, JSON.stringify({ v: 1, done: {}, notApplicable: {}, skipped: true, dismissedWelcome: true, completedAt: null }))`)
@@ -314,6 +315,81 @@ try {
   await waitFor(`document.querySelectorAll('[data-row]').length === 4`, 8000, 'editor col testo modificato')
   const rt = await evaluate(`[...document.querySelectorAll('[data-testid="row-time"]')].map((b) => b.textContent.trim())`)
   check('dopo la modifica del testo: 3/4 righe, la nuova stimata', rt[0] === '0:10.0' && rt[1].startsWith('~') && rt[2] === '0:30.0', rt.join(' '))
+
+  // 10. Fase 2: gesti con la testa, con un roll simulato (window.__BAND_FAKE_ROLL__ al posto di fotocamera e modello).
+  //     Fotogramma non specchiato: inclinare la testa a destra dà un roll negativo → «avanti».
+  await api('PUT', `/songs/${song.id}/lyrics`, { lyrics: LYRICS }, token)
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: "if (!sessionStorage.getItem('e2e_real_camera')) { window.__roll = 0; window.__BAND_FAKE_ROLL__ = () => window.__roll }" })
+  await go(`/songs/${song.id}`)
+  await evaluate(`localStorage.setItem('band_tp_mode_${song.id}', 'timed')`)
+  await waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Schermo intero')`, 8000, 'Schermo intero')
+  await clickButtonText('Schermo intero')
+  await waitFor(`document.querySelector(${q(tid('teleprompter'))})?.dataset.mode === 'timed'`, 5000, 'teleprompter in modalità Tempi')
+  check('gesti: spenti di default, nessun indicatore', !(await evaluate(`!!document.querySelector(${q(tid('gesture-indicator'))})`)))
+  await click(tid('gesture-open'))
+  await waitFor(`!!document.querySelector(${q(tid('gesture-panel'))})`, 2000, 'pannello dei gesti')
+  await click(tid('gesture-toggle'))
+  await waitFor(`document.querySelector(${q(tid('gesture-indicator'))})?.dataset.phase === 'calibrating'`, 5000, 'calibrazione')
+  check("gesti: calibrazione all'attivazione", true)
+  await waitFor(`document.querySelector(${q(tid('gesture-indicator'))})?.dataset.phase === 'idle'`, 3000, 'pronto dopo la calibrazione')
+  check('gesti: preferenza salvata sul dispositivo', JSON.parse(await evaluate(`localStorage.getItem('band_tp_gestures')`)).on === true)
+  check('gesti: pannello senza scorrimento orizzontale', await noHScroll())
+  await shot('gestures-panel')
+  const gcount = () => evaluate(`Number(document.querySelector(${q(tid('gesture-indicator'))}).dataset.count)`)
+
+  await evaluate('window.__roll = -25')
+  await waitFor(`document.querySelector(${q(tid('gesture-indicator'))}).dataset.count === '1'`, 2000, 'primo comando')
+  check('testa a destra tenuta: «avanti» (+1 s)', (await text(tid('tp-flash'))) === '+1 s' && (await evaluate(`document.querySelector(${q(tid('gesture-fired'))})?.dataset.dir`)) === 'fwd')
+  await sleep(1300)
+  check("tenendo l'inclinazione il comando si ripete", (await gcount()) >= 2, String(await gcount()))
+  await evaluate('window.__roll = 0')
+  await waitFor(`document.querySelector(${q(tid('gesture-indicator'))}).dataset.phase === 'idle'`, 2000, 'ritorno al neutro')
+  const n0 = await gcount()
+  await evaluate('window.__roll = 25')
+  await waitFor(`document.querySelector(${q(tid('gesture-indicator'))}).dataset.count === '${n0 + 1}'`, 2000, 'comando indietro')
+  check('testa a sinistra tenuta: «indietro» (−1 s)', (await text(tid('tp-flash'))) === '−1 s')
+  await evaluate('window.__roll = 0')
+  await sleep(600)
+  // Testa che segue il ritmo (±10°) e colpi brevi: nessun comando
+  const n1 = await gcount()
+  await evaluate('window.__roll = 10'); await sleep(250); await evaluate('window.__roll = -10'); await sleep(250)
+  await evaluate('window.__roll = 10'); await sleep(250); await evaluate('window.__roll = -30'); await sleep(200)
+  await evaluate('window.__roll = 0'); await sleep(500)
+  check('movimenti sotto soglia o brevi: nessun comando', (await gcount()) === n1, `${n1} → ${await gcount()}`)
+  await evaluate('window.__roll = null')
+  await waitFor(`document.querySelector(${q(tid('gesture-indicator'))}).dataset.phase === 'noface'`, 2000, 'faccia persa')
+  check('faccia non trovata segnalata', true)
+  await evaluate('window.__roll = 0')
+
+  // In modalità Velocità il gesto cambia la velocità
+  await click('[data-tp-mode="speed"]')
+  await waitFor(`!!document.querySelector(${q(tid('tp-speed'))})`, 2000, 'modalità Velocità')
+  const s0 = Number(await text(tid('tp-speed')))
+  await evaluate('window.__roll = -25')
+  await waitFor(`Number(document.querySelector(${q(tid('tp-speed'))}).textContent) > ${s0}`, 2000, 'più veloce col gesto')
+  check('modalità Velocità: testa a destra = più veloce', true)
+  await evaluate('window.__roll = 0')
+  await click(tid('gesture-toggle'))
+  await waitFor(`!document.querySelector(${q(tid('gesture-indicator'))})`, 2000, 'gesti spenti')
+  check('gesti spenti: indicatore sparito', true)
+  await key('Escape')
+
+  // 11. Percorso reale con la fotocamera finta di Chrome (nessuna faccia): wasm e modello devono caricarsi
+  await evaluate(`sessionStorage.setItem('e2e_real_camera', '1')`)
+  await go(`/songs/${song.id}`)
+  await clickButtonText('Schermo intero')
+  await waitFor(`!!document.querySelector(${q(tid('teleprompter'))})`, 5000, 'teleprompter')
+  await click(tid('gesture-open'))
+  await click(tid('gesture-toggle'))
+  const phase = await waitFor(
+    `(() => { const p = document.querySelector(${q(tid('gesture-indicator'))})?.dataset.phase; return p && p !== 'starting' ? p : false })()`,
+    30000, 'avvio del rilevatore reale')
+  check('fotocamera finta: rilevatore MediaPipe avviato (nessuna faccia)', ['noface', 'calibrating', 'idle'].includes(phase), phase)
+  const wasm = await evaluate(`performance.getEntriesByType('resource').filter((r) => r.name.includes('/mediapipe/')).map((r) => r.name.split('/').pop())`)
+  check('wasm e modello serviti dal sito (non da CDN)', ['vision_wasm_internal.wasm', 'blaze_face_short_range.tflite'].every((f) => wasm.includes(f)), wasm.join(', '))
+  await click(tid('gesture-toggle'))
+  await key('Escape')
+  await evaluate(`sessionStorage.removeItem('e2e_real_camera')`)
 
   // 9. Brano di prova: niente ricerca online, sincronizzazione via API
   project = (await api('POST', '/studio/projects', { title: `E2E Tempi ${stamp}` }, token)).data

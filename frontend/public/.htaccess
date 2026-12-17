@@ -23,6 +23,12 @@ RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 # API: tutto /api/* al front controller PHP (data/ e src/ restano protetti da Require all denied)
 RewriteRule ^api/(?!data/|src/)(.*)$ api/index.php [L,QSA]
 
+# MediaPipe (gesti con la testa): tipo giusto per la compilazione in streaming, compressione
+AddType application/wasm .wasm
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE application/wasm
+</IfModule>
+
 # Fallback SPA
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d

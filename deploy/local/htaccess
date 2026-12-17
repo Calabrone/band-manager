@@ -8,6 +8,12 @@ RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
     </FilesMatch>
 </IfModule>
 RewriteRule ^api/(?!data/|src/)(.*)$ api/index.php [L,QSA]
+
+# MediaPipe (gesti con la testa): tipo giusto per la compilazione in streaming, compressione
+AddType application/wasm .wasm
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE application/wasm
+</IfModule>
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.html [L]

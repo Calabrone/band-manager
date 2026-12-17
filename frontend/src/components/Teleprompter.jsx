@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Guitar, Keyboard, Maximize2, Minus, Pause, Play, Plus, RotateCcw, SkipForward, X } from 'lucide-react'
+import { Guitar, Keyboard, Maximize2, Minus, Pause, Play, Plus, RotateCcw, ScanFace, SkipForward, X } from 'lucide-react'
 import LyricsView from './LyricsView'
+import { GestureIndicator, GesturePanel, useHeadGestures } from './HeadGestures'
 import { hasChords } from '../lib/chordpro'
 import {
   FACTOR,
@@ -88,6 +89,7 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
   const [activeLi, setActiveLi] = useState(-1)
   const [flash, setFlash] = useState(null)
   const [showKeys, setShowKeys] = useState(false)
+  const [showGestures, setShowGestures] = useState(false)
 
   const rootRef = useRef(null)
   const scrollRef = useRef(null)
@@ -110,6 +112,10 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
   const speedSave = useRef({ timer: null, value: null })
 
   const withChords = useMemo(() => hasChords(song.lyrics), [song.lyrics])
+
+  // Gesti con la testa: stessi comandi di ←/→ (Tempi: ±1 s; Velocità: più lento/veloce)
+  const gestureRef = useRef(null)
+  const gestures = useHeadGestures((dir) => gestureRef.current?.(dir))
 
   speedRef.current = speed
   fontRef.current = fontSize
@@ -482,6 +488,15 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  gestureRef.current = (dir) => {
+    const sign = dir === 'fwd' ? 1 : -1
+    if (mode === 'timed') nudge(sign * NUDGE_MS)
+    else {
+      changeSpeed(sign * SPEED.step)
+      showFlash(`${clamp(speed + sign * SPEED.step, SPEED)} righe/min`)
+    }
+  }
+
   const btn = 'flex items-center justify-center w-11 h-11 rounded-xl bg-gray-800 active:bg-gray-700 text-gray-100'
   const timed = mode === 'timed'
 
@@ -523,6 +538,7 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
           style={{ top: `calc(${READ_LINE * 100}% - 2px)`, height: `${fontSize * LINE_HEIGHT}px` }}
         />
       )}
+      <GestureIndicator g={gestures} />
       {flash && (
         <div
           key={flash.key}
@@ -551,7 +567,16 @@ export default function Teleprompter({ song, onClose, storageId = song.id, onSpe
           >
             <Keyboard className="w-3.5 h-3.5" /> Comandi
           </button>
+          <button
+            className={`flex items-center gap-1 text-[11px] underline-offset-2 hover:underline ${gestures.pref.on ? 'text-green-400' : 'text-gray-400'}`}
+            onClick={() => setShowGestures((v) => !v)}
+            aria-expanded={showGestures}
+            data-testid="gesture-open"
+          >
+            <ScanFace className="w-3.5 h-3.5" /> Gesti
+          </button>
         </div>
+        {showGestures && <GesturePanel g={gestures} timed={timed} />}
         {showKeys && (
           <div className="mx-auto max-w-xl mb-3 rounded-xl bg-gray-900 border border-gray-800 p-3 text-xs text-gray-300 space-y-1" data-testid="tp-keys">
             <p className="font-semibold text-gray-200">Tastiera e pedale</p>

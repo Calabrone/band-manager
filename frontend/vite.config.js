@@ -1,12 +1,26 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
-import { readFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
 
 const { version } = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
 // Percorso base dell'app (con slash finale). Default /band/; override: VITE_BASE=/ npm run build
 const BASE = process.env.VITE_BASE ?? '/band/'
+
+// Gesti con la testa: i file wasm di MediaPipe si servono da public/mediapipe/wasm (copiati da node_modules,
+// non versionati), così funzionano anche senza rete in sala prove. Solo il caricatore classico, non il modulo.
+function mediapipeWasm() {
+  const copy = () => {
+    const from = 'node_modules/@mediapipe/tasks-vision/wasm'
+    const to = 'public/mediapipe/wasm'
+    mkdirSync(to, { recursive: true })
+    for (const f of ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']) {
+      if (existsSync(`${from}/${f}`)) copyFileSync(`${from}/${f}`, `${to}/${f}`)
+    }
+  }
+  return { name: 'mediapipe-wasm', buildStart: copy }
+}
 
 export default defineConfig({
   define: {
@@ -14,11 +28,14 @@ export default defineConfig({
   },
   base: BASE,
   plugins: [
+    mediapipeWasm(),
     react(),
     VitePWA({
       registerType: 'autoUpdate',
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // MediaPipe (wasm ~15 MB e modello) fuori dal precache: si scarica alla prima attivazione dei gesti
+        globIgnores: ['**/mediapipe/**'],
         // Gestione delle notifiche push (eventi push e notificationclick), in public/push-sw.js
         importScripts: ['push-sw.js'],
         runtimeCaching: [
@@ -28,6 +45,12 @@ export default defineConfig({
             // (Regex e non funzione: il service worker è generato e una funzione non vedrebbe la costante BASE.)
             urlPattern: new RegExp(`${BASE}api/(?!.*/file(?:\\?|$))`),
             handler: 'NetworkOnly',
+          },
+          {
+            // Gesti con la testa: dopo il primo uso restano in cache e funzionano offline
+            urlPattern: new RegExp(`${BASE}mediapipe/`),
+            handler: 'CacheFirst',
+            options: { cacheName: 'mediapipe', expiration: { maxEntries: 8 } },
           },
         ],
       },
