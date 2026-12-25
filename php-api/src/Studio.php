@@ -86,6 +86,64 @@ final class Studio
         Db::exec('UPDATE studio_project SET last_activity_at = ? WHERE id = ?', [Db::now(), $projectId]);
     }
 
+    /** Attivita' sul contenuto: aggiorna il brano di prova (i brani del repertorio non tengono traccia). */
+    private static function touchOwner(array $take): void
+    {
+        if ($take['project_id'] !== null) {
+            self::touch((int)$take['project_id']);
+        }
+    }
+
+    private static function songRow(int $id): array
+    {
+        $s = Db::one('SELECT * FROM song WHERE id = ?', [$id]);
+        if ($s === null) {
+            Http::fail(404, 'Brano non trovato');
+        }
+        return $s;
+    }
+
+    /**
+     * Proprietario di un contenuto: brano di prova o brano del repertorio.
+     * base = percorso frontend del proprietario, owners = destinatari «mine» delle notifiche.
+     */
+    private static function owner(array $take): array
+    {
+        if ($take['project_id'] !== null) {
+            $pr = self::project((int)$take['project_id']);
+            return [
+                'type' => 'project', 'id' => (int)$pr['id'], 'title' => $pr['title'], 'bpm' => self::n($pr['bpm']),
+                'base' => "/studio/{$pr['id']}", 'owners' => [(int)$pr['created_by_id']],
+            ];
+        }
+        $s = self::songRow((int)$take['song_id']);
+        return [
+            'type' => 'song', 'id' => (int)$s['id'], 'title' => $s['title'], 'bpm' => null,
+            'base' => "/songs/{$s['id']}", 'owners' => [(int)$s['proposed_by_id']],
+        ];
+    }
+
+    /**
+     * Registra come contenuto audio una riga di song_audio il cui file e' gia' in data/studio/.
+     * $col = 'song_id' (migrazione v12) o 'project_id' (spostamento in Prove).
+     */
+    public static function insertAudioAsTake(string $col, int $ownerId, array $a): int
+    {
+        if (!in_array($col, ['song_id', 'project_id'], true)) {
+            throw new InvalidArgumentException($col);
+        }
+        $day = DateTime::createFromFormat('Y-m-d', (string)$a['recorded_on']);
+        $desc = ($day ? 'Registrato il ' . $day->format('d/m/Y') : 'Registrato il ' . $a['recorded_on'])
+            . ($a['note'] !== null && $a['note'] !== '' ? "\n" . $a['note'] : '');
+        return Db::insert(
+            "INSERT INTO studio_take ($col, user_id, title, description, kind, original_name, stored_name, ext, mime, size,
+                                      recorded_in_app, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'audio', ?, ?, ?, ?, ?, 0, ?, ?)",
+            [$ownerId, $a['user_id'], $a['title'], mb_substr($desc, 0, self::DESC_TAKE_MAX), $a['original_name'], $a['stored_name'],
+             $a['ext'], Media::AUDIO_TYPES[$a['ext']] ?? 'application/octet-stream', $a['size'], $a['created_at'], $a['updated_at']]
+        );
+    }
+
     private static function project(int $id): array
     {
         $p = Db::one('SELECT * FROM studio_project WHERE id = ?', [$id]);
@@ -160,7 +218,8 @@ final class Studio
         $id = (int)$t['id'];
         $out = [
             'id' => $id,
-            'project_id' => (int)$t['project_id'],
+            'project_id' => self::n($t['project_id']),
+            'song_id' => self::n($t['song_id'] ?? null),
             'user_id' => (int)$t['user_id'],
             'username' => Routes::username((int)$t['user_id']),
             'title' => $t['title'],
@@ -191,6 +250,8 @@ final class Studio
             'updated_at' => Db::iso($t['updated_at']),
         ];
         if ($full) {
+            $o = self::owner($t);
+            $out['owner'] = ['type' => $o['type'], 'id' => $o['id'], 'title' => $o['title'], 'bpm' => $o['bpm']];
             $out['peaks'] = $t['peaks'] === null ? null : json_decode($t['peaks'], true);
             $out['base'] = null;
             if ($t['base_take_id'] !== null && ($b = Db::one('SELECT * FROM studio_take WHERE id = ?', [(int)$t['base_take_id']])) !== null) {
@@ -368,6 +429,8 @@ final class Studio
                 "UPDATE studio_project SET status = 'promosso', song_id = ?, updated_at = ?, last_activity_at = ? WHERE id = ?",
                 [$songId, $now, $now, $pr['id']]
             );
+            // I contenuti (con marker, commenti e sovraincisioni) passano al brano
+            Db::exec('UPDATE studio_take SET song_id = ?, project_id = NULL WHERE project_id = ?', [$songId, $pr['id']]);
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {
             $pdo->exec('ROLLBACK');
@@ -461,6 +524,48 @@ final class Studio
         ignore_user_abort(true);
         set_time_limit(300);
         $pr = self::project($p['pid']);
+        if ($pr['status'] === 'promosso') {
+            Http::fail(409, 'Il brano è stato promosso: aggiungi i contenuti nel brano');
+        }
+        $id = self::storeTake('project_id', (int)$pr['id'], $user);
+        self::touch((int)$pr['id']);
+        Notify::event('media', 'project', (int)$pr['id'], $user, [
+            'title' => $pr['title'], 'url' => "/studio/{$pr['id']}?focus=take-$id", 'excerpt' => 'take',
+            'owners' => [(int)$pr['created_by_id']],
+        ]);
+        Http::send(self::takeOut(self::take($id)), 201);
+    }
+
+    /** Contenuto di un brano del repertorio: stesse regole dei brani di prova. */
+    public static function createSongTake(array $p, array $user): void
+    {
+        ignore_user_abort(true);
+        set_time_limit(300);
+        $song = self::songRow((int)$p['id']);
+        $id = self::storeTake('song_id', (int)$song['id'], $user);
+        Notify::event('media', 'song', (int)$song['id'], $user, [
+            'title' => $song['title'], 'url' => "/songs/{$song['id']}?focus=take-$id", 'excerpt' => 'take',
+            'owners' => [(int)$song['proposed_by_id']],
+        ]);
+        Http::send(self::takeOut(self::take($id)), 201);
+    }
+
+    public static function listSongTakes(array $p, array $user): void
+    {
+        $song = self::songRow((int)$p['id']);
+        $rows = Db::all(
+            'SELECT t.*,
+                    (SELECT COUNT(*) FROM studio_marker m WHERE m.take_id = t.id) AS marker_count,
+                    (SELECT COUNT(*) FROM studio_comment c WHERE c.take_id = t.id) AS comment_count
+             FROM studio_take t WHERE t.song_id = ? ORDER BY t.created_at, t.id',
+            [$song['id']]
+        );
+        Http::send(array_map(fn(array $t) => self::takeOut($t), $rows));
+    }
+
+    /** Valida il multipart e salva file e riga; $col = 'project_id' | 'song_id'. Restituisce l'id del contenuto. */
+    private static function storeTake(string $col, int $ownerId, array $user): int
+    {
         $max = Media::maxUploadBytes();
         $tooBig = 'File troppo grande' . ($max > 0 ? ' (max ' . (int)floor($max / 1048576) . ' MB)' : '');
         // post_max_size superato: PHP scarta tutto e lascia $_POST e $_FILES vuoti
@@ -499,9 +604,9 @@ final class Studio
         $loopStart = self::formInt('base_loop_start_ms', 0, self::MAX_DURATION_MS);
         $loopEnd = self::formInt('base_loop_end_ms', 0, self::MAX_DURATION_MS);
         if ($baseId !== null) {
-            $base = Db::one('SELECT id FROM studio_take WHERE id = ? AND project_id = ?', [$baseId, $pr['id']]);
+            $base = Db::one("SELECT id FROM studio_take WHERE id = ? AND $col = ?", [$baseId, $ownerId]);
             if ($base === null) {
-                Http::fail(422, 'Il contenuto di base deve appartenere allo stesso brano di prova');
+                Http::fail(422, 'Il contenuto di base deve appartenere allo stesso brano');
             }
             if (($loopStart === null) !== ($loopEnd === null) || ($loopStart !== null && $loopEnd - $loopStart < self::MIN_TRIM_MS)) {
                 Http::fail(422, 'Loop della base non valido');
@@ -533,11 +638,11 @@ final class Studio
         $now = Db::now();
         try {
             $id = Db::insert(
-                'INSERT INTO studio_take (project_id, user_id, title, description, kind, original_name, stored_name, ext, mime, size,
+                "INSERT INTO studio_take ($col, user_id, title, description, kind, original_name, stored_name, ext, mime, size,
                                           duration_ms, trim_start_ms, trim_end_ms, peaks, base_take_id, offset_ms, sync_ms, base_start_ms,
                                           base_loop_start_ms, base_loop_end_ms, recorded_in_app, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [$pr['id'], $user['id'], $title, $desc, $kind, mb_substr($original, 0, 200), $stored, $ext, $mime, $size,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [$ownerId, $user['id'], $title, $desc, $kind, mb_substr($original, 0, 200), $stored, $ext, $mime, $size,
                  $duration, $trimStart, $trimEnd, self::cleanPeaks($b['peaks']), $baseId, $offset, $sync, $baseStart,
                  $loopStart, $loopEnd, $b['recorded_in_app'] === '1' ? 1 : 0, $now, $now]
             );
@@ -545,12 +650,7 @@ final class Studio
             @unlink(Media::studioPath($stored));
             throw $e;
         }
-        self::touch((int)$pr['id']);
-        Notify::event('media', 'project', (int)$pr['id'], $user, [
-            'title' => $pr['title'], 'url' => "/studio/{$pr['id']}?focus=take-$id", 'excerpt' => 'take',
-            'owners' => [(int)$pr['created_by_id']],
-        ]);
-        Http::send(self::takeOut(self::take($id)), 201);
+        return $id;
     }
 
     public static function getTake(array $p, array $user): void
@@ -595,7 +695,7 @@ final class Studio
             'UPDATE studio_take SET title = ?, description = ?, trim_start_ms = ?, trim_end_ms = ?, offset_ms = ?, updated_at = ? WHERE id = ?',
             [$title, $desc, $start, $end, $offset, Db::now(), $t['id']]
         );
-        self::touch((int)$t['project_id']);
+        self::touchOwner($t);
         Http::send(self::takeOut(self::take((int)$t['id']), true));
     }
 
@@ -627,7 +727,7 @@ final class Studio
     }
 
     /** Elimina un contenuto: file, marker, commenti; le sovraincisioni costruite sopra restano come contenuti normali. */
-    private static function removeTake(array $t): void
+    public static function removeTake(array $t): void
     {
         @unlink(Media::studioPath($t['stored_name']));
         Db::exec('DELETE FROM studio_marker WHERE take_id = ?', [$t['id']]);
@@ -646,7 +746,7 @@ final class Studio
         self::requireAuthor($t, $user);
         Notify::forget('take', (int)$t['id']);
         self::removeTake($t);
-        self::touch((int)$t['project_id']);
+        self::touchOwner($t);
         Http::send(null, 204);
     }
 
@@ -730,7 +830,7 @@ final class Studio
             'INSERT INTO studio_marker (take_id, user_id, time_ms, label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
             [$t['id'], $user['id'], $time, $label, $now, $now]
         );
-        self::touch((int)$t['project_id']);
+        self::touchOwner($t);
         Http::send(self::markerOut(Db::one('SELECT * FROM studio_marker WHERE id = ?', [$id])), 201);
     }
 
@@ -752,7 +852,7 @@ final class Studio
         $m = self::marker($p);
         self::requireAuthor($m, $user);
         Db::exec('DELETE FROM studio_marker WHERE id = ?', [$m['id']]);
-        self::touch((int)$t['project_id']);
+        self::touchOwner($t);
         Http::send(null, 204);
     }
 
@@ -784,12 +884,12 @@ final class Studio
             'INSERT INTO studio_comment (take_id, user_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
             [$t['id'], $user['id'], $content, $now, $now]
         );
-        self::touch((int)$t['project_id']);
-        $pr = self::project((int)$t['project_id']);
+        self::touchOwner($t);
+        $o = self::owner($t);
         Notify::event('comment', 'take', (int)$t['id'], $user, [
-            'title' => $pr['title'] . ' – ' . $t['title'], 'excerpt' => $content,
-            'url' => "/studio/{$pr['id']}/takes/{$t['id']}?focus=comment-$id",
-            'owners' => [(int)$t['user_id'], (int)$pr['created_by_id']],
+            'title' => $o['title'] . ' – ' . $t['title'], 'excerpt' => $content,
+            'url' => "{$o['base']}/takes/{$t['id']}?focus=comment-$id",
+            'owners' => array_merge([(int)$t['user_id']], $o['owners']),
         ]);
         Http::send(self::commentOut(Db::one('SELECT * FROM studio_comment WHERE id = ?', [$id])), 201);
     }
@@ -811,7 +911,7 @@ final class Studio
         $c = self::comment($p);
         self::requireAuthor($c, $user);
         Db::exec('DELETE FROM studio_comment WHERE id = ?', [$c['id']]);
-        self::touch((int)$t['project_id']);
+        self::touchOwner($t);
         Http::send(null, 204);
     }
 
@@ -1105,28 +1205,22 @@ final class Studio
                 [$pid, $songId]
             );
 
-            // Audio -> contenuti audio del brano di prova (stesso file, spostato di cartella)
+            // Contenuti del brano -> contenuti del brano di prova (cambia solo il proprietario)
+            Db::exec('UPDATE studio_take SET project_id = ?, song_id = NULL WHERE song_id = ?', [$pid, $songId]);
+
+            // Audio rimasti in song_audio (file mancante alla migrazione v12): se il file nel frattempo c'e', si convertono
             $dir = Media::studioDir();
-            if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
-                Http::fail(500, 'Cartella dei contenuti non disponibile');
-            }
             foreach (Db::all('SELECT * FROM song_audio WHERE song_id = ? ORDER BY id', [$songId]) as $a) {
                 $from = Media::audioPath($a['stored_name']);
                 $to = Media::studioPath($a['stored_name']);
-                if (!is_file($from) || !rename($from, $to)) {
+                if (!is_file($from)) {
+                    continue;
+                }
+                if ((!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) || !rename($from, $to)) {
                     throw new RuntimeException('Spostamento del file audio non riuscito: ' . $a['title']);
                 }
                 $moved[] = [$from, $to];
-                $day = DateTime::createFromFormat('Y-m-d', (string)$a['recorded_on']);
-                $desc = ($day ? 'Registrato il ' . $day->format('d/m/Y') : 'Registrato il ' . $a['recorded_on'])
-                    . ($a['note'] !== null && $a['note'] !== '' ? "\n" . $a['note'] : '');
-                Db::exec(
-                    "INSERT INTO studio_take (project_id, user_id, title, description, kind, original_name, stored_name, ext, mime, size,
-                                              recorded_in_app, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, 'audio', ?, ?, ?, ?, ?, 0, ?, ?)",
-                    [$pid, $a['user_id'], $a['title'], mb_substr($desc, 0, self::DESC_TAKE_MAX), $a['original_name'], $a['stored_name'],
-                     $a['ext'], Media::AUDIO_TYPES[$a['ext']] ?? 'application/octet-stream', $a['size'], $a['created_at'], $a['updated_at']]
-                );
+                self::insertAudioAsTake('project_id', $pid, $a);
             }
 
             // Copertina caricata: il file resta dov'e', cambia solo il proprietario

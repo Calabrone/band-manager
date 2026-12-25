@@ -179,7 +179,7 @@ class TestTakes:
         f = httpx.get(v["file_url"], timeout=60)
         assert f.status_code == 200 and f.content == MP4 and f.headers["content-type"] == "video/mp4"
 
-    def test_signature_checks(self, member, song, project):
+    def test_signature_checks(self, member, project):
         t = new_take(member, project["id"])
         base, qs = t["file_url"].split("?")
         assert httpx.get(base, timeout=60).status_code == 403
@@ -189,11 +189,6 @@ class TestTakes:
         # il token di un altro contenuto non vale
         t2 = new_take(member, project["id"], title="Take 2")
         assert httpx.get(f"{t2['file_url'].split('?')[0]}?{qs}", timeout=60).status_code == 403
-        # il token di un audio delle prove (rehearsal-media) non apre un contenuto della Sala prove
-        a = member.post(f"/songs/{song['id']}/audios", data={"title": "a", "recorded_on": TODAY},
-                        files={"file": ("a.m4a", M4A, "application/octet-stream")}).json()
-        aq = a["file_url"].split("?")[1]
-        assert httpx.get(f"{base}?{aq}", timeout=60).status_code == 403
 
     def test_peaks(self, member, project):
         good = new_take(member, project["id"], peaks=json.dumps([0, 10, 255, 128]))
@@ -356,7 +351,7 @@ class TestPromotion:
 
     def test_full_cycle(self, member, member2, admin, made, project):
         pid = project["id"]
-        new_take(member, pid)
+        take = new_take(member, pid)
         assert self.promote(member, pid).status_code == 409                       # non e' "Pronto"
         member.put(f"/studio/projects/{pid}/status", json={"status": "pronto"})
         assert self.promote(member2, pid).status_code == 403                      # non e' il creatore
@@ -375,16 +370,20 @@ class TestPromotion:
         assert s["unverified"] is True and s["studio_project_id"] == pid and s["validation_error"] is None
         assert sid in [x["id"] for x in member.get("/songs?category=in_scaletta").json()]
         pr = member.get(f"/studio/projects/{pid}").json()
-        assert pr["status"] == "promosso" and pr["song_id"] == sid and pr["take_count"] == 1   # i contenuti restano
+        # i contenuti passano al brano (spec song-takes)
+        assert pr["status"] == "promosso" and pr["song_id"] == sid and pr["take_count"] == 0 and pr["takes"] == []
+        assert [t["id"] for t in member.get(f"/songs/{sid}/takes").json()] == [take["id"]]
+        assert upload_take(member, pid).status_code == 409                       # niente contenuti nel progetto promosso
 
         assert self.promote(member, pid).status_code == 409                       # gia' promosso
         assert member.put(f"/studio/projects/{pid}/status", json={"status": "idea"}).status_code == 409
         assert member.delete(f"/studio/projects/{pid}").status_code == 409        # il brano esiste ancora
 
-        # eliminando il brano dalla lista il progetto torna "Pronto"
+        # eliminando il brano dalla lista il progetto torna "Pronto", con i suoi contenuti
         assert admin.delete(f"/songs/{sid}").status_code == 204
         back = member.get(f"/studio/projects/{pid}").json()
         assert back["status"] == "pronto" and back["song_id"] is None and back["take_count"] == 1
+        assert member.get(f"/studio/takes/{take['id']}").json()["project_id"] == pid
         assert member.delete(f"/studio/projects/{pid}").status_code == 204
 
     def test_duplicate_blocked(self, member, made, studio):

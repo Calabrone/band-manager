@@ -185,19 +185,25 @@ class TestEvents:
         assert v.status_code == 201, v.text
         n = about(member, f"/songs/{s['id']}", "media")
         assert n[0]["text"] == f"{member2.user['username']} ha aggiunto un video a «{s['title']}»"
-        a = member2.post(f"/songs/{s['id']}/audios", data={"title": "Audio", "recorded_on": TODAY},
+        a = member2.post(f"/songs/{s['id']}/takes", data={"kind": "audio", "title": "Audio"},
                          files={"file": ("p.m4a", M4A, "application/octet-stream")})
         assert a.status_code == 201, a.text
         n = about(member, f"/songs/{s['id']}", "media")
         assert len(n) == 1 and n[0]["count"] == 2
         assert n[0]["text"] == f"{member2.user['username']} ha aggiunto 2 contenuti a «{s['title']}»"
-        assert n[0]["url"] == f"/songs/{s['id']}?focus=audio-{a.json()['id']}"
+        assert n[0]["url"] == f"/songs/{s['id']}?focus=take-{a.json()['id']}"
 
-    def test_audio_alone(self, member, member2, made):
+    def test_song_take_alone_and_comment(self, member, member2, made):
         s = new_song(member, made)
-        member2.post(f"/songs/{s['id']}/audios", data={"title": "Audio", "recorded_on": TODAY},
-                     files={"file": ("p.m4a", M4A, "application/octet-stream")})
-        assert "ha aggiunto un audio a" in about(member, f"/songs/{s['id']}", "media")[0]["text"]
+        t = member2.post(f"/songs/{s['id']}/takes", data={"kind": "audio", "title": "Audio"},
+                         files={"file": ("p.m4a", M4A, "application/octet-stream")}).json()
+        assert "ha aggiunto un contenuto a" in about(member, f"/songs/{s['id']}", "media")[0]["text"]
+        # commento su un contenuto del brano: link alla pagina del contenuto nel repertorio
+        c = member.post(f"/studio/takes/{t['id']}/comments", json={"content": "Bel suono"})
+        assert c.status_code == 201, c.text
+        n = about(member2, f"/songs/{s['id']}/takes/{t['id']}", "comment")
+        assert n[0]["text"] == f"{member.user['username']} ha commentato «{s['title']} – Audio»"
+        assert n[0]["url"] == f"/songs/{s['id']}/takes/{t['id']}?focus=comment-{c.json()['id']}"
 
     def test_studio_events(self, member, member2, projects, made):
         p = new_project(member, projects)

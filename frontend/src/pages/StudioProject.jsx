@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Archive, ArchiveRestore, ArrowLeft, Circle, FileText, Image as ImageIcon, Layers, MapPin, Maximize2, MessageSquare, Music, Pencil, Rocket, Scissors, Share2, Trash2, Upload, Video } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, FileText, Image as ImageIcon, Maximize2, Music, Pencil, Rocket, Share2, Trash2 } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import BottomNav from '../components/BottomNav'
@@ -17,13 +17,15 @@ import Tabs from '../components/ui/Tabs'
 import StatusStepper from '../components/studio/StatusStepper'
 import { useOnboarding } from '../context/OnboardingContext'
 import { trackStep } from '../lib/onboarding'
-import TakeUpload from '../components/studio/TakeUpload'
+import AddTakeButtons from '../components/studio/AddTakeButtons'
+import TakeList from '../components/studio/TakeList'
+import { takeOwner } from '../lib/takeOwner'
 import PromoteDialog from '../components/studio/PromoteDialog'
 import ShareButton from '../components/ShareButton'
 import { useShare } from '../lib/useShare'
 import { useDeepLink, useFocusTarget, useViewParam } from '../lib/useDeepLink'
 import {
-  StatusBadge, btnPrimary, btnSecondary, errorText, formatDateTime, formatDuration, formatSize,
+  StatusBadge, btnPrimary, btnSecondary, errorText, formatDateTime,
 } from '../components/studio/ui'
 
 const TAB_KEYS = ['contenuti', 'testo', 'video', 'commenti']
@@ -40,58 +42,6 @@ function readTab(pid) {
   }
 }
 
-function TakeRow({ take, baseTitle, onOpen, onShare }) {
-  const Icon = take.kind === 'video' ? Video : Music
-  const trimmed = take.trim_start_ms !== null
-  return (
-    <div
-      onClick={onOpen}
-      data-share-id={`take-${take.id}`}
-      className="flex items-start gap-3 px-4 py-3 bg-gray-900 border-b border-gray-800 active:bg-gray-800 cursor-pointer select-none"
-    >
-      <div className="w-10 h-10 rounded-lg bg-gray-800 flex items-center justify-center flex-shrink-0">
-        <Icon className="w-5 h-5 text-gray-400" />
-      </div>
-      <div className="flex-1 min-w-0">
-        <p className="text-white font-medium text-sm truncate">{take.title}</p>
-        <p className="text-xs text-gray-500">
-          {take.username} · {formatDuration(take.duration_ms)} · {formatSize(take.size)}
-        </p>
-        {take.description && <p className="text-xs text-gray-400 truncate mt-0.5">{take.description}</p>}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-[11px] text-gray-500">
-          {take.base_take_id && (
-            <span className="flex items-center gap-1 text-purple-300">
-              <Layers className="w-3 h-3" />
-              sopra a «{baseTitle ?? '…'}»
-            </span>
-          )}
-          {trimmed && (
-            <span className="flex items-center gap-1">
-              <Scissors className="w-3 h-3" />
-              taglio impostato
-            </span>
-          )}
-          {take.marker_count > 0 && (
-            <span className="flex items-center gap-1"><MapPin className="w-3 h-3" />{take.marker_count}</span>
-          )}
-          {take.comment_count > 0 && (
-            <span className="flex items-center gap-1"><MessageSquare className="w-3 h-3" />{take.comment_count}</span>
-          )}
-        </div>
-      </div>
-      <button
-        type="button"
-        onClick={(e) => { e.stopPropagation(); onShare() }}
-        className="p-2 -mr-2 text-gray-500 hover:text-brand-300 flex-shrink-0"
-        aria-label={`Condividi «${take.title}»`}
-        data-testid="share-action"
-      >
-        <Share2 className="w-4 h-4" />
-      </button>
-    </div>
-  )
-}
-
 export default function StudioProject() {
   const { pid } = useParams()
   const navigate = useNavigate()
@@ -99,7 +49,7 @@ export default function StudioProject() {
   const [project, setProject] = useState(null)
   const [error, setError] = useState('')
   const [notFound, setNotFound] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const owner = useMemo(() => takeOwner({ pid }), [pid])
   const [promoting, setPromoting] = useState(false)
   const [pickingCover, setPickingCover] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -168,7 +118,7 @@ export default function StudioProject() {
   }
 
   const canManage = project.created_by_id === user?.id || isAdmin()
-  const titles = Object.fromEntries(project.takes.map((t) => [t.id, t.title]))
+  const promoted = project.status === 'promosso'
 
   async function changeStatus(status) {
     setError('')
@@ -205,7 +155,7 @@ export default function StudioProject() {
     { icon: Trash2, label: 'Elimina', onClick: () => setConfirmDelete(true), danger: true, hidden: !canManage },
   ]
   const tabs = [
-    { key: 'contenuti', label: 'Contenuti', count: project.takes.length },
+    { key: 'contenuti', label: 'Contenuti', count: promoted ? null : project.takes.length },
     { key: 'testo', label: 'Testo' },
     { key: 'video', label: 'Video', count: counts.video },
     { key: 'commenti', label: 'Commenti', count: counts.comment },
@@ -269,33 +219,29 @@ export default function StudioProject() {
 
       <SwipeTabs keys={TAB_KEYS} active={tab} onChange={setTab}>
         {tab === 'contenuti' && (
-          <>
-            <div data-tour="add-take" className="grid grid-cols-2 gap-2 px-4 py-3">
-              <button onClick={() => navigate(`/studio/${pid}/record`)} className={`${btnSecondary} py-3`}>
-                <Circle className="w-4 h-4 text-red-400 fill-current" />
-                Registra
-              </button>
-              <button onClick={() => setUploading(true)} className={`${btnSecondary} py-3`}>
-                <Upload className="w-4 h-4" />
-                Carica file
-              </button>
+          promoted ? (
+            // I contenuti sono passati al brano con la promozione
+            <div className="px-4 py-6 space-y-3">
+              <p className="text-sm text-gray-400">I contenuti di questo brano di prova sono passati al brano promosso: continua a registrare e sovraincidere da lì.</p>
+              {project.song_id && (
+                <Link to={`/songs/${project.song_id}?focus=media`} className={`${btnSecondary} w-full`}>
+                  <Rocket className="w-4 h-4" />
+                  Vai ai contenuti del brano
+                </Link>
+              )}
             </div>
-            {project.takes.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-gray-600 italic">
-                Nessun contenuto ancora. Registra o carica un file audio o video per iniziare.
-              </p>
-            ) : (
-              project.takes.map((t) => (
-                <TakeRow
-                  key={t.id}
-                  take={t}
-                  baseTitle={titles[t.base_take_id]}
-                  onOpen={() => navigate(`/studio/${pid}/takes/${t.id}`)}
-                  onShare={() => share({ kind: 'take', ctx: { title: project.title, item: t.title }, path: `/studio/${pid}/takes/${t.id}` })}
-                />
-              ))
-            )}
-          </>
+          ) : (
+            <>
+              <AddTakeButtons owner={owner} tour="add-take" />
+              {project.takes.length === 0 ? (
+                <p className="px-4 py-6 text-sm text-gray-600 italic">
+                  Nessun contenuto ancora. Registra o carica un file audio o video per iniziare.
+                </p>
+              ) : (
+                <TakeList takes={project.takes} owner={owner} title={project.title} />
+              )}
+            </>
+          )
         )}
 
         {tab === 'testo' && (
@@ -370,17 +316,6 @@ export default function StudioProject() {
           storageId={`p${pid}`}
           onClose={() => setFullscreen(false)}
           onSpeedSave={(speed) => client.put(`/studio/projects/${pid}/tp-speed`, { speed }).catch(() => {})}
-        />
-      )}
-      {uploading && (
-        <TakeUpload
-          projectId={pid}
-          onClose={() => setUploading(false)}
-          onUploaded={(take) => {
-            setUploading(false)
-            trackStep('take')
-            navigate(`/studio/${pid}/takes/${take.id}`, { state: { justUploaded: true } })
-          }}
         />
       )}
       {promoting && (

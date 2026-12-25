@@ -85,7 +85,7 @@ export default function LyricsTiming() {
   useEffect(() => {
     let cancelled = false
     const reqs = [client.get(apiBase)]
-    if (!inStudio) reqs.push(client.get(`/songs/${id}/audios`).catch(() => ({ data: [] })))
+    if (!inStudio) reqs.push(client.get(`/songs/${id}/takes`).catch(() => ({ data: [] })))
     Promise.all(reqs)
       .then(([songRes, audioRes]) => {
         if (cancelled) return
@@ -96,9 +96,9 @@ export default function LyricsTiming() {
         dispatch({ type: 'load', times })
         const saved = data.lyrics_timing?.src
         setSrc({ lrclib: saved === 'lrclib' || saved === 'mixed', tap: saved === 'tap' || saved === 'mixed' })
-        const list = inStudio
-          ? (data.takes || []).map((t) => ({ key: `t${t.id}`, title: t.title, url: t.file_url, kind: t.kind }))
-          : (audioRes?.data || []).map((a) => ({ key: `a${a.id}`, title: a.title, url: a.file_url, kind: 'audio' }))
+        // Riferimenti: i contenuti del brano di prova o del brano (stessa forma)
+        const takes = inStudio ? (data.takes || []) : (audioRes?.data || [])
+        const list = takes.map((t) => ({ key: `t${t.id}`, title: t.title, url: t.file_url, kind: t.kind }))
         setSources(list)
       })
       .catch(() => {})

@@ -117,7 +117,8 @@ export function shareText(kind, ctx = {}) {
       text = `Prove · ${q(ctx.title)} · ${ctx.label}`
       break
     case 'take': {
-      text = `${q(ctx.item)} (brano di prova ${q(ctx.title)})`
+      // ctx.owner = 'song' per i contenuti di un brano del repertorio
+      text = `${q(ctx.item)} (${ctx.owner === 'song' ? 'brano' : 'brano di prova'} ${q(ctx.title)})`
       if (ctx.loop) text += ` loop ${formatClock(ctx.loop.a)}–${formatClock(ctx.loop.b)}`
       else if (ctx.time) text += ` da ${formatClock(ctx.time)}`
       break

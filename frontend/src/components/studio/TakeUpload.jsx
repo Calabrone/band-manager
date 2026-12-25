@@ -19,7 +19,8 @@ export function SizeTips({ maxBytes }) {
   )
 }
 
-export default function TakeUpload({ projectId, onUploaded, onClose }) {
+// owner: proprietario dei contenuti (lib/takeOwner.js), brano di prova o brano del repertorio
+export default function TakeUpload({ owner, onUploaded, onClose }) {
   const [maxBytes, setMaxBytes] = useState(0)
   const [file, setFile] = useState(null)
   const [info, setInfo] = useState(null) // { kind, durationMs }
@@ -76,7 +77,7 @@ export default function TakeUpload({ projectId, onUploaded, onClose }) {
       if (analysis?.peaks?.length) fd.append('peaks', JSON.stringify(analysis.peaks))
       abortRef.current = new AbortController()
       setStage('Caricamento…')
-      const { data } = await client.post(`/studio/projects/${projectId}/takes`, fd, {
+      const { data } = await client.post(owner.takesApi, fd, {
         signal: abortRef.current.signal,
         onUploadProgress: (ev) => setProgress(ev.total ? Math.round((ev.loaded / ev.total) * 100) : null),
       })

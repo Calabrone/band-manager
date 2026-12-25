@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
-import { Download, ExternalLink, Mic, Pencil, Plus, Share2, Trash2, Video, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Circle, ExternalLink, Mic, Pencil, Plus, Share2, Trash2, Upload, Video, X } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import ConfirmDialog from './ConfirmDialog'
 import { ShareAction } from './ShareButton'
+import Menu from './ui/Menu'
+import { useAddTake } from './studio/AddTakeButtons'
+import TakeList from './studio/TakeList'
 import { useShare } from '../lib/useShare'
-
-const AUDIO_EXTS = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'amr', '3gp', '3gpp', 'caf', 'webm', 'mp4']
-const AUDIO_ACCEPT = ['audio/*', ...AUDIO_EXTS.map(e => `.${e}`)].join(',')
+import { takeOwner } from '../lib/takeOwner'
 
 const inputCls = `w-full px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-white
                   placeholder-gray-500 text-sm focus:outline-none focus:border-brand-500`
@@ -21,10 +22,6 @@ function today() {
 function formatDate(ymd) {
   const [y, m, d] = ymd.split('-').map(Number)
   return new Date(y, m - 1, d).toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' })
-}
-
-function formatSize(bytes) {
-  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
 function errorText(err, fallback) {
@@ -57,7 +54,8 @@ function Field({ label, children }) {
   )
 }
 
-function SectionHeader({ icon: Icon, title, count, onAdd, sectionShare }) {
+// addMenu (facoltativo): voci del Menu aperto da «Aggiungi» al posto di onAdd
+function SectionHeader({ icon: Icon, title, count, onAdd, addMenu, sectionShare }) {
   const share = useShare()
   return (
     <div className="flex items-center justify-between mb-3">
@@ -76,13 +74,25 @@ function SectionHeader({ icon: Icon, title, count, onAdd, sectionShare }) {
           </button>
         )}
       </h2>
-      <button
-        onClick={onAdd}
-        className="flex items-center gap-1 text-xs text-brand-400 hover:text-brand-300"
-      >
-        <Plus className="w-4 h-4" />
-        Aggiungi
-      </button>
+      {addMenu ? (
+        <Menu
+          items={addMenu}
+          trigger={(open) => (
+            <button onClick={open} aria-haspopup="menu" className="flex items-center gap-1 text-xs text-brand-400 hover:text-brand-300">
+              <Plus className="w-4 h-4" />
+              Aggiungi
+            </button>
+          )}
+        />
+      ) : (
+        <button
+          onClick={onAdd}
+          className="flex items-center gap-1 text-xs text-brand-400 hover:text-brand-300"
+        >
+          <Plus className="w-4 h-4" />
+          Aggiungi
+        </button>
+      )}
     </div>
   )
 }
@@ -339,272 +349,67 @@ export function VideoSection({ songId, basePath = `/songs/${songId}`, onCount, s
   )
 }
 
-// ── Audio ──────────────────────────────────────────────────────────────────
+// ── Registrazioni (contenuti come nella Sala prove: lib/takeOwner.js, components/studio/) ───────────
 
-function AudioForm({ songId, audio, maxBytes, onSaved, onClose }) {
-  const editing = !!audio
-  const [file, setFile] = useState(null)
-  const [title, setTitle] = useState(audio?.title ?? '')
-  const [date, setDate] = useState(audio?.recorded_on ?? today())
-  const [note, setNote] = useState(audio?.note ?? '')
-  const [progress, setProgress] = useState(null)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const abortRef = useRef(null)
-
-  function pickFile(e) {
-    const f = e.target.files?.[0]
-    setError('')
-    if (!f) return
-    const ext = f.name.split('.').pop().toLowerCase()
-    if (!AUDIO_EXTS.includes(ext)) {
-      setFile(null)
-      setError(`Formato non supportato (ammessi: ${AUDIO_EXTS.join(', ')})`)
-      return
-    }
-    if (maxBytes > 0 && f.size > maxBytes) {
-      setFile(null)
-      setError(`File troppo grande (${formatSize(f.size)}): il massimo è ${formatSize(maxBytes)}`)
-      return
-    }
-    setFile(f)
-    setTitle(prev => (prev.trim() ? prev : f.name.replace(/\.[^.]+$/, '')))
-  }
-
-  async function submit(e) {
-    e.preventDefault()
-    if (!editing && !file) {
-      setError('Scegli un file audio')
-      return
-    }
-    setSaving(true)
-    setError('')
-    try {
-      let data
-      if (editing) {
-        ({ data } = await client.put(`/songs/${songId}/audios/${audio.id}`, { title, recorded_on: date, note }))
-      } else {
-        const fd = new FormData()
-        fd.append('file', file)
-        fd.append('title', title)
-        fd.append('recorded_on', date)
-        fd.append('note', note)
-        abortRef.current = new AbortController()
-        setProgress(0)
-        ;({ data } = await client.post(`/songs/${songId}/audios`, fd, {
-          signal: abortRef.current.signal,
-          timeout: 0,
-          onUploadProgress: ev => {
-            if (ev.total) setProgress(Math.round((ev.loaded / ev.total) * 100))
-          },
-        }))
-      }
-      onSaved(data)
-    } catch (err) {
-      if (err?.code !== 'ERR_CANCELED') setError(errorText(err, 'Upload non riuscito'))
-      setSaving(false)
-      setProgress(null)
-    }
-  }
-
-  function close() {
-    abortRef.current?.abort()
-    onClose()
-  }
-
-  return (
-    <Modal title={editing ? 'Modifica audio' : 'Aggiungi audio'} onClose={close}>
-      <form onSubmit={submit} className="space-y-3">
-        {!editing && (
-          <Field label={`File audio${maxBytes > 0 ? ` (max ${formatSize(maxBytes)})` : ''}`}>
-            <input
-              type="file"
-              accept={AUDIO_ACCEPT}
-              onChange={pickFile}
-              disabled={saving}
-              className="block w-full text-sm text-gray-300 file:mr-3 file:py-2 file:px-3 file:rounded-xl
-                         file:border-0 file:bg-gray-700 file:text-gray-200"
-            />
-          </Field>
-        )}
-        <Field label="Titolo">
-          <input value={title} onChange={e => setTitle(e.target.value)} maxLength={150} required className={inputCls} />
-        </Field>
-        <Field label="Data della prova">
-          <input type="date" value={date} max={today()} onChange={e => setDate(e.target.value)} required className={inputCls} />
-        </Field>
-        <Field label="Nota">
-          <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={1000} className={`${inputCls} resize-none`} />
-        </Field>
-        {progress !== null && (
-          <div>
-            <div className="h-2 rounded-full bg-gray-800 overflow-hidden">
-              <div className="h-full bg-brand-500 transition-all" style={{ width: `${progress}%` }} />
-            </div>
-            <p className="text-xs text-gray-500 mt-1">{progress}%</p>
-          </div>
-        )}
-        {error && <p className="text-sm text-red-400">{error}</p>}
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full py-2.5 rounded-xl bg-brand-600 text-on-accent text-sm font-medium disabled:opacity-50 hover:bg-brand-700"
-        >
-          {saving ? (editing ? 'Salvataggio...' : 'Caricamento...') : 'Salva'}
-        </button>
-      </form>
-    </Modal>
-  )
-}
-
-function canPlay(mime) {
-  try {
-    return document.createElement('audio').canPlayType(mime) !== ''
-  } catch {
-    return false
-  }
-}
-
-function AudioItem({ audio, mine, share, onEdit, onDelete }) {
-  const playable = canPlay(audio.mime)
-  return (
-    <div className="rounded-xl" data-share-id={`audio-${audio.id}`}>
-      <p className="text-sm font-medium text-white">{audio.title}</p>
-      <ItemMeta item={audio} />
-      {playable ? (
-        <audio controls preload="none" src={audio.file_url} className="w-full mt-2" />
-      ) : (
-        <p className="text-xs text-yellow-500 mt-1">
-          Questo formato non si ascolta nel browser: scaricalo per riprodurlo.
-        </p>
-      )}
-      <div className="flex items-center gap-3 mt-1">
-        <a
-          href={`${audio.file_url}&dl=1`}
-          className="flex items-center gap-1 text-xs text-gray-400 hover:text-brand-300"
-        >
-          <Download className="w-3 h-3" />
-          Scarica ({formatSize(audio.size)})
-        </a>
-        {share && <ShareAction {...share} />}
-        {mine && (
-          <>
-            <button onClick={onEdit} className="flex items-center gap-1 text-xs text-gray-500 hover:text-blue-400">
-              <Pencil className="w-3 h-3" />
-              Modifica
-            </button>
-            <button onClick={onDelete} className="flex items-center gap-1 text-xs text-gray-500 hover:text-red-400">
-              <Trash2 className="w-3 h-3" />
-              Elimina
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function AudioSection({ songId, onLoaded, shareCtx, sectionShare }) {
-  const { user } = useAuth()
-  const [audios, setAudios] = useState([])
-  const [maxBytes, setMaxBytes] = useState(0)
-  const [form, setForm] = useState(null)
-  const [deleteTarget, setDeleteTarget] = useState(null)
+function TakeSection({ songId, title, onLoaded, sectionShare }) {
+  const [takes, setTakes] = useState([])
+  const owner = useMemo(() => takeOwner({ id: songId }), [songId])
+  const { record, upload, dialog } = useAddTake(owner)
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([client.get(`/songs/${songId}/audios`), client.get('/config')]).then(([list, cfg]) => {
+    client.get(owner.takesApi).then(({ data }) => {
       if (cancelled) return
-      setAudios(list.data)
-      setMaxBytes(cfg.data.max_upload_bytes ?? 0)
+      setTakes(data)
       onLoaded?.()
     }).catch(() => onLoaded?.())
     return () => { cancelled = true }
-  }, [songId])
-
-  function saved(a) {
-    setAudios(prev => {
-      const next = prev.some(x => x.id === a.id) ? prev.map(x => x.id === a.id ? a : x) : [a, ...prev]
-      return next.sort((x, y) => y.recorded_on.localeCompare(x.recorded_on) || y.id - x.id)
-    })
-    setForm(null)
-  }
-
-  async function confirmDelete() {
-    const id = deleteTarget.id
-    try {
-      await client.delete(`/songs/${songId}/audios/${id}`)
-      setAudios(prev => prev.filter(a => a.id !== id))
-    } catch {
-      // ignore
-    } finally {
-      setDeleteTarget(null)
-    }
-  }
+  }, [owner]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="px-4 mb-6">
-      <SectionHeader icon={Mic} title="Audio prove" count={audios.length} onAdd={() => setForm('new')} sectionShare={sectionShare} />
-      {audios.length === 0 ? (
-        <p className="text-sm text-gray-600 italic">Nessun audio ancora.</p>
+    <div className="px-4 mb-6" data-testid="song-takes">
+      <SectionHeader
+        icon={Mic}
+        title="Registrazioni delle prove"
+        count={takes.length}
+        sectionShare={sectionShare}
+        addMenu={[
+          { icon: Circle, label: 'Registra', onClick: record },
+          { icon: Upload, label: 'Carica file', onClick: upload },
+        ]}
+      />
+      {takes.length === 0 ? (
+        <p className="text-sm text-gray-600 italic">
+          Nessuna registrazione ancora. Registra nell'app (anche sopra un'altra registrazione) o carica un file audio o video.
+        </p>
       ) : (
-        <div className="space-y-5">
-          {audios.map(a => (
-            <AudioItem
-              key={a.id}
-              audio={a}
-              mine={a.user_id === user?.id}
-              share={shareCtx && {
-                kind: 'audio',
-                ctx: { title: shareCtx.title, artist: shareCtx.artist, item: a.title },
-                path: shareCtx.path,
-                params: { focus: `audio-${a.id}` },
-              }}
-              onEdit={() => setForm(a)}
-              onDelete={() => setDeleteTarget(a)}
-            />
-          ))}
+        <div className="-mx-4 border-t border-gray-800">
+          <TakeList takes={takes} owner={owner} title={title} />
         </div>
       )}
-      {form && (
-        <AudioForm
-          songId={songId}
-          audio={form === 'new' ? null : form}
-          maxBytes={maxBytes}
-          onSaved={saved}
-          onClose={() => setForm(null)}
-        />
-      )}
-      {deleteTarget && (
-        <ConfirmDialog
-          title="Elimina audio"
-          message={`Eliminare "${deleteTarget.title}"? Il file verrà cancellato.`}
-          onConfirm={confirmDelete}
-          onCancel={() => setDeleteTarget(null)}
-        />
-      )}
+      {dialog}
     </div>
   )
 }
-
-// shareCtx: { path, title, artist } della cover; onLoaded: chiamata quando video e audio sono caricati
-export default function SongMedia({ songId, shareCtx, onLoaded }) {
+// shareCtx: { path, title, artist } della cover; title: titolo del brano;
+// onLoaded: chiamata quando video e registrazioni sono caricati
+export default function SongMedia({ songId, title, shareCtx, onLoaded }) {
   const [videosReady, setVideosReady] = useState(false)
-  const [audiosReady, setAudiosReady] = useState(false)
+  const [takesReady, setTakesReady] = useState(false)
   useEffect(() => {
-    if (videosReady && audiosReady) onLoaded?.()
-  }, [videosReady, audiosReady]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (videosReady && takesReady) onLoaded?.()
+  }, [videosReady, takesReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const sectionShare = shareCtx && {
     kind: 'songPart',
-    ctx: { title: shareCtx.title, artist: shareCtx.artist, label: 'video e audio delle prove' },
+    ctx: { title: shareCtx.title, artist: shareCtx.artist, label: 'video e registrazioni delle prove' },
     path: shareCtx.path,
     params: { focus: 'media' },
   }
   return (
     <div data-share-id="media" className="rounded-xl">
       <VideoSection songId={songId} onCount={() => setVideosReady(true)} shareCtx={shareCtx} sectionShare={sectionShare} />
-      <AudioSection songId={songId} onLoaded={() => setAudiosReady(true)} shareCtx={shareCtx} sectionShare={sectionShare} />
+      <TakeSection songId={songId} title={title ?? shareCtx?.title} onLoaded={() => setTakesReady(true)} sectionShare={sectionShare} />
     </div>
   )
 }

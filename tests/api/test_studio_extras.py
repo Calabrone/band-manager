@@ -35,9 +35,10 @@ def new_project(api, projects, **over):
 
 
 def song_audio(api, sid, title="Take cover", note="dal telefono"):
+    """Contenuto audio del brano (gli audio delle cover sono diventati contenuti: spec song-takes)."""
     r = api.post(
-        f"/songs/{sid}/audios",
-        data={"title": title, "recorded_on": "2026-03-07", "note": note},
+        f"/songs/{sid}/takes",
+        data={"kind": "audio", "title": title, "description": note},
         files={"file": ("prova.m4a", M4A, "application/octet-stream")},
     )
     assert r.status_code == 201, r.text
@@ -193,7 +194,9 @@ class TestMoveSong:
         member2.post(f"/songs/{sid}/comments", json={"content": "Io lo farei piu' lento", "parent_id": c1["id"]})
         member2.post(f"/songs/{sid}/comments", json={"content": "Bel pezzo"})
         song_video(member2, sid)
-        song_audio(member2, sid)
+        st = song_audio(member2, sid)
+        member.post(f"/studio/takes/{st['id']}/markers", json={"time_ms": 100, "label": "attacco"})
+        member.post(f"/studio/takes/{st['id']}/comments", json={"content": "bene"})
         member.post(f"/songs/{sid}/likes")
 
         r = move(member, sid, projects)
@@ -219,10 +222,13 @@ class TestMoveSong:
         videos = member.get(f"/studio/projects/{pid}/videos").json()
         assert len(videos) == 1 and videos[0]["title"] == "GoPro sala" and videos[0]["user_id"] == member2.user["id"]
 
+        # i contenuti del brano passano al brano di prova, stesso id, con marker e commenti
         assert len(p["takes"]) == 1
         t = p["takes"][0]
+        assert t["id"] == st["id"] and t["project_id"] == pid and t["song_id"] is None
         assert t["kind"] == "audio" and t["title"] == "Take cover" and t["user_id"] == member2.user["id"]
-        assert t["description"] == "Registrato il 07/03/2026\ndal telefono"
+        assert t["description"] == "dal telefono"
+        assert t["marker_count"] == 1 and t["comment_count"] == 1
         # il file e' lo stesso e si ascolta dal link della take
         full = member.get(f"/studio/takes/{t['id']}").json()
         f = httpx.get(full["file_url"], timeout=60)
@@ -290,7 +296,9 @@ class TestMovePromoted:
         made["songs"].append(sid)
         member.put(f"/songs/{sid}/lyrics", json={"lyrics": LYRICS})
         member2.post(f"/songs/{sid}/comments", json={"content": "Dopo la promozione"})
-        song_audio(member2, sid)
+        new_audio = song_audio(member2, sid)
+        # dopo la promozione i contenuti stanno nel brano
+        assert {t["id"] for t in member.get(f"/songs/{sid}/takes").json()} == {old_take, new_audio["id"]}
 
         r = move(member, sid, projects)
         assert r.status_code == 200, r.text

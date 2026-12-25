@@ -23,6 +23,7 @@ import {
   recordingSupported, stopStream,
 } from '../lib/recorder'
 import { clampOffset, computeSync, estimateLatencyMs } from '../lib/sync'
+import { belongsTo, takeOwner, takePath } from '../lib/takeOwner'
 
 // Preferenze del tempo in registrazione: distinte da quelle del conteggio del player (chiave 'studio_countin')
 const COUNT_KEY = 'studio_record_tempo'
@@ -61,7 +62,9 @@ function initialLatency(ctx, stream) {
 }
 
 export default function StudioRecord() {
-  const { pid } = useParams()
+  const routeParams = useParams()
+  // Brano di prova (/studio/:pid/record) o brano del repertorio (/songs/:id/record)
+  const owner = useMemo(() => takeOwner(routeParams), [routeParams.pid, routeParams.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const [params] = useSearchParams()
   const overId = params.get('over')
   const navigate = useNavigate()
@@ -113,7 +116,8 @@ export default function StudioRecord() {
   const bpmSaveRef = useRef(null)
   const resultUrl = useRef(null)
 
-  const canManage = !!project && (project.created_by_id === user.id || isAdmin())
+  // BPM salvati solo nei brani di prova (i brani del repertorio non li hanno)
+  const canManage = owner.type === 'project' && !!project && (project.created_by_id === user.id || isAdmin())
 
   // Il BPM scelto si salva nel brano di prova (solo creatore o admin), con una breve attesa tra un ritocco e l'altro
   function changeBpm(next) {
@@ -121,7 +125,7 @@ export default function StudioRecord() {
     if (!canManage) return
     clearTimeout(bpmSaveRef.current)
     bpmSaveRef.current = setTimeout(() => {
-      client.put(`/studio/projects/${pid}`, { bpm: next }).catch(() => setWarn('Non sono riuscito a salvare i BPM nel brano di prova.'))
+      client.put(owner.api, { bpm: next }).catch(() => setWarn('Non sono riuscito a salvare i BPM nel brano di prova.'))
     }, 800)
   }
 
@@ -133,16 +137,16 @@ export default function StudioRecord() {
   // ── Dati iniziali: brano di prova, limite di upload, base della sovraincisione ──
   useEffect(() => {
     let cancelled = false
-    client.get(`/studio/projects/${pid}`).then(({ data }) => {
+    client.get(owner.api).then(({ data }) => {
       if (cancelled) return
       setProject(data)
-      if (data.bpm) setBpm(data.bpm)
-    }).catch(() => !cancelled && setError('Brano di prova non trovato'))
+      if (owner.type === 'project' && data.bpm) setBpm(data.bpm)
+    }).catch(() => !cancelled && setError(owner.type === 'project' ? 'Brano di prova non trovato' : 'Brano non trovato'))
     client.get('/config').then(({ data }) => !cancelled && setMaxBytes(data.max_upload_bytes || 0)).catch(() => {})
     if (overId) {
       client.get(`/studio/takes/${overId}`).then(async ({ data }) => {
         if (cancelled) return
-        if (String(data.project_id) !== String(pid)) throw new Error('Il contenuto di base non appartiene a questo brano')
+        if (!belongsTo(data, owner)) throw new Error('Il contenuto di base non appartiene a questo brano')
         setBase(data)
         const buffer = await loadBuffer(getAudioContext(), data.file_url)
         if (cancelled) return
@@ -156,7 +160,7 @@ export default function StudioRecord() {
       })
     }
     return () => { cancelled = true }
-  }, [pid, overId])
+  }, [owner, overId])
 
   // ── Livello del microfono e anteprima video ──
   const setPreview = useCallback((el) => {
@@ -350,7 +354,7 @@ export default function StudioRecord() {
   }
 
   function leave() {
-    if (phaseRef.current === 'setup') navigate(base ? `/studio/${pid}/takes/${overId}` : `/studio/${pid}`)
+    if (phaseRef.current === 'setup') navigate(base ? takePath(owner, overId) : owner.base)
     else setConfirmLeave(true)
   }
 
@@ -378,7 +382,7 @@ export default function StudioRecord() {
         for (const [k, v] of Object.entries(result.sync)) fd.append(k, String(v))
       }
       abortRef.current = new AbortController()
-      const { data } = await client.post(`/studio/projects/${pid}/takes`, fd, {
+      const { data } = await client.post(owner.takesApi, fd, {
         signal: abortRef.current.signal,
         onUploadProgress: (ev) => setProgress(ev.total ? Math.round((ev.loaded / ev.total) * 100) : null),
       })
@@ -392,7 +396,7 @@ export default function StudioRecord() {
       phaseRef.current = 'setup' // niente più avviso di uscita
       trackStep('take')
       if (base) trackStep('overdub')
-      navigate(`/studio/${pid}/takes/${data.id}`, { replace: true, state: { justUploaded: true } })
+      navigate(takePath(owner, data.id), { replace: true, state: { justUploaded: true } })
     } catch (err) {
       if (err?.code !== 'ERR_CANCELED') setError(errorText(err, 'Upload non riuscito, riprova'))
       setSaving(false)
@@ -404,7 +408,10 @@ export default function StudioRecord() {
     if (!result) return null
     const s = result.sync
     return {
-      id: `rec-${result.url}`, project_id: Number(pid), user_id: user.id, username: user.username, title, description: '',
+      id: `rec-${result.url}`,
+      project_id: owner.type === 'project' ? Number(owner.id) : null,
+      song_id: owner.type === 'song' ? Number(owner.id) : null,
+      user_id: user.id, username: user.username, title, description: '',
       kind: result.kind, size: result.blob.size, mime: result.blob.type, file_url: result.url, duration_ms: result.durationMs,
       peaks: result.peaks, trim_start_ms: trim ? trim.a : null, trim_end_ms: trim ? trim.b : null,
       base: base && s ? { id: base.id, title: base.title, file_url: base.file_url } : null,
@@ -413,7 +420,7 @@ export default function StudioRecord() {
       base_loop_start_ms: s?.base_loop_start_ms ?? null, base_loop_end_ms: s?.base_loop_end_ms ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result, trim, base, pid, user.id, user.username])
+  }, [result, trim, base, owner, user.id, user.username])
 
   const supported = recordingSupported()
   const limitSec = maxSeconds(kind, maxBytes)
@@ -527,7 +534,11 @@ export default function StudioRecord() {
             >
               <BpmControl value={bpm} onChange={changeBpm} />
               {project && !canManage && (
-                <p className="text-[11px] text-gray-500">Il BPM vale solo per questa registrazione: solo chi ha creato il brano può cambiarlo nel brano.</p>
+                <p className="text-[11px] text-gray-500">
+                  {owner.type === 'project'
+                    ? 'Il BPM vale solo per questa registrazione: solo chi ha creato il brano può cambiarlo nel brano.'
+                    : 'Il BPM vale per questa registrazione e resta come preferenza su questo dispositivo.'}
+                </p>
               )}
               <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-gray-300">
                 <label className="flex items-center gap-2 col-span-2">
@@ -615,7 +626,7 @@ export default function StudioRecord() {
               take={pseudo}
               markers={[]}
               isAuthor
-              projectBpm={project?.bpm}
+              projectBpm={owner.type === 'project' ? project?.bpm : undefined}
               onSaveTrim={async (a, b) => setTrim(a === null ? null : { a, b })}
               onOffsetChange={setOffset}
               hint={base
@@ -653,7 +664,7 @@ export default function StudioRecord() {
           confirmLabel="Esci e scarta"
           onConfirm={() => {
             phaseRef.current = 'setup'
-            navigate(base ? `/studio/${pid}/takes/${overId}` : `/studio/${pid}`)
+            navigate(base ? takePath(owner, overId) : owner.base)
           }}
           onCancel={() => setConfirmLeave(false)}
         />

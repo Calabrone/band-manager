@@ -54,12 +54,9 @@ final class Routes
             ['DELETE', '#^/songs/(?<id>\d+)/videos/(?<vid>\d+)$#', 'deleteVideo', 'user'],
             ['POST', '#^/media/preview$#', 'mediaPreview', 'user'],
 
-            ['GET', '#^/songs/(?<id>\d+)/audios$#', 'listAudios', 'user'],
-            ['POST', '#^/songs/(?<id>\d+)/audios$#', 'createAudio', 'user'],
-            ['PUT', '#^/songs/(?<id>\d+)/audios/(?<aid>\d+)$#', 'updateAudio', 'user'],
-            ['DELETE', '#^/songs/(?<id>\d+)/audios/(?<aid>\d+)$#', 'deleteAudio', 'user'],
-            // Accesso 'none': <audio> e il download non possono mandare Authorization, vale la firma in query
-            ['GET', '#^/songs/(?<id>\d+)/audios/(?<aid>\d+)/file$#', 'audioFile', 'none'],
+            // Contenuti dei brani (come quelli della Sala prove: le route /studio/takes/{tid}… valgono per entrambi)
+            ['GET', '#^/songs/(?<id>\d+)/takes$#', 'Studio::listSongTakes', 'user'],
+            ['POST', '#^/songs/(?<id>\d+)/takes$#', 'Studio::createSongTake', 'user'],
 
             // Sala prove (src/Studio.php)
             ['GET', '#^/studio/projects$#', 'Studio::listProjects', 'user'],
@@ -834,6 +831,16 @@ final class Routes
             @unlink(Media::audioPath($a['stored_name']));
         }
         Db::exec('DELETE FROM song_audio WHERE song_id = ?', [$p['id']]);
+        // Contenuti: se il brano era stato promosso tornano al brano di prova, altrimenti si eliminano
+        $project = Db::one('SELECT id FROM studio_project WHERE song_id = ?', [$p['id']]);
+        if ($project !== null) {
+            Db::exec('UPDATE studio_take SET project_id = ?, song_id = NULL WHERE song_id = ?', [$project['id'], $p['id']]);
+        } else {
+            foreach (Db::all('SELECT * FROM studio_take WHERE song_id = ?', [$p['id']]) as $t) {
+                Notify::forget('take', (int)$t['id']);
+                Studio::removeTake($t);
+            }
+        }
         Db::exec('DELETE FROM song WHERE id = ?', [$p['id']]);
         self::removeCoverFile($song['cover_image']);
         // Il brano di prova promosso torna "Pronto", con tutti i suoi contenuti
@@ -1132,26 +1139,6 @@ final class Routes
         ];
     }
 
-    private static function audioOut(array $a): array
-    {
-        [$exp, $sig] = Media::sign((int)$a['id']);
-        return [
-            'id' => (int)$a['id'],
-            'song_id' => (int)$a['song_id'],
-            'user_id' => (int)$a['user_id'],
-            'username' => self::username((int)$a['user_id']),
-            'title' => $a['title'],
-            'recorded_on' => $a['recorded_on'],
-            'note' => $a['note'],
-            'original_name' => $a['original_name'],
-            'mime' => Media::AUDIO_TYPES[$a['ext']] ?? 'application/octet-stream',
-            'size' => (int)$a['size'],
-            'file_url' => self::appUrl() . "/api/songs/{$a['song_id']}/audios/{$a['id']}/file?e=$exp&s=$sig",
-            'created_at' => Db::iso($a['created_at']),
-            'updated_at' => Db::iso($a['updated_at']),
-        ];
-    }
-
     /** Solo chi ha caricato il contenuto lo modifica o elimina (nemmeno l'admin). */
     private static function requireOwner(array $row, array $user): void
     {
@@ -1167,15 +1154,6 @@ final class Routes
             Http::fail(404, 'Video non trovato');
         }
         return $v;
-    }
-
-    private static function audio(array $p): array
-    {
-        $a = Db::one('SELECT * FROM song_audio WHERE id = ? AND song_id = ?', [$p['aid'], $p['id']]);
-        if ($a === null) {
-            Http::fail(404, 'Audio non trovato');
-        }
-        return $a;
     }
 
     private static function listVideos(array $p, array $user): void
@@ -1260,111 +1238,6 @@ final class Routes
         RateLimit::hit('preview');
         set_time_limit(40);
         Http::send(LinkPreview::fetch($url));
-    }
-
-    private static function listAudios(array $p, array $user): void
-    {
-        self::song($p['id']);
-        $rows = Db::all('SELECT * FROM song_audio WHERE song_id = ? ORDER BY recorded_on DESC, id DESC', [$p['id']]);
-        Http::send(array_map([self::class, 'audioOut'], $rows));
-    }
-
-    private static function createAudio(array $p, array $user): void
-    {
-        ignore_user_abort(true);
-        set_time_limit(300);
-        $song = self::song($p['id']);
-        $max = Media::maxUploadBytes();
-        $tooBig = 'File troppo grande' . ($max > 0 ? ' (max ' . (int)floor($max / 1048576) . ' MB)' : '');
-        // post_max_size superato: PHP scarta tutto e lascia $_POST e $_FILES vuoti
-        if ($_FILES === [] && $_POST === [] && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
-            Http::fail(413, $tooBig);
-        }
-        $f = $_FILES['file'] ?? null;
-        if (!is_array($f) || is_array($f['name'] ?? null)) {
-            Http::fail(422, 'Campo obbligatorio mancante: file');
-        }
-        if (in_array($f['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
-            Http::fail(413, $tooBig);
-        }
-        if ($f['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'])) {
-            Http::fail(400, 'Upload non riuscito, riprova');
-        }
-        $b = Http::form(['title' => 'string', 'recorded_on' => 'string', 'note' => '?string']);
-        $title = Media::checkTitle($b['title']);
-        $date = Media::checkDate($b['recorded_on']);
-        $note = Media::checkNote($b['note']);
-
-        $original = (string)preg_replace('/[\x00-\x1F\x7F]+/u', '', basename(str_replace('\\', '/', (string)$f['name'])));
-        $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-        if (!isset(Media::AUDIO_TYPES[$ext])) {
-            Http::fail(400, 'Formato non supportato (ammessi: ' . implode(', ', array_keys(Media::AUDIO_TYPES)) . ')');
-        }
-        $size = (int)$f['size'];
-        if ($size <= 0) {
-            Http::fail(400, 'Il file è vuoto');
-        }
-
-        $dir = Media::audioDir();
-        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
-            Http::fail(500, 'Cartella audio non disponibile');
-        }
-        $stored = bin2hex(random_bytes(16));   // nessuna estensione: il file non e' mai eseguibile
-        if (!move_uploaded_file($f['tmp_name'], Media::audioPath($stored))) {
-            Http::fail(500, 'Salvataggio del file non riuscito');
-        }
-        $now = Db::now();
-        try {
-            $id = Db::insert(
-                'INSERT INTO song_audio (song_id, user_id, title, recorded_on, note, original_name, stored_name, ext, mime, size, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [$p['id'], $user['id'], $title, $date, $note, mb_substr($original, 0, 200), $stored, $ext, Media::AUDIO_TYPES[$ext], $size, $now, $now]
-            );
-        } catch (Throwable $e) {
-            @unlink(Media::audioPath($stored));
-            throw $e;
-        }
-        Notify::event('media', 'song', $p['id'], $user, [
-            'title' => $song['title'], 'url' => "/songs/{$p['id']}?focus=audio-$id", 'excerpt' => 'audio',
-            'owners' => [(int)$song['proposed_by_id']],
-        ]);
-        Http::send(self::audioOut(Db::one('SELECT * FROM song_audio WHERE id = ?', [$id])), 201);
-    }
-
-    private static function updateAudio(array $p, array $user): void
-    {
-        $b = Http::body(['title' => '?string', 'recorded_on' => '?string', 'note' => '?string']);
-        $a = self::audio($p);
-        self::requireOwner($a, $user);
-        $title = $b['title'] !== null ? Media::checkTitle($b['title']) : $a['title'];
-        $date = $b['recorded_on'] !== null ? Media::checkDate($b['recorded_on']) : $a['recorded_on'];
-        $note = $b['note'] !== null ? Media::checkNote($b['note']) : $a['note'];
-        Db::exec(
-            'UPDATE song_audio SET title = ?, recorded_on = ?, note = ?, updated_at = ? WHERE id = ?',
-            [$title, $date, $note, Db::now(), $a['id']]
-        );
-        Http::send(self::audioOut(Db::one('SELECT * FROM song_audio WHERE id = ?', [$a['id']])));
-    }
-
-    private static function deleteAudio(array $p, array $user): void
-    {
-        $a = self::audio($p);
-        self::requireOwner($a, $user);
-        Db::exec('DELETE FROM song_audio WHERE id = ?', [$a['id']]);
-        @unlink(Media::audioPath($a['stored_name']));
-        Http::send(null, 204);
-    }
-
-    private static function audioFile(array $p, ?array $user): void
-    {
-        $a = Db::one('SELECT * FROM song_audio WHERE id = ? AND song_id = ?', [$p['aid'], $p['id']]);
-        if ($a === null) {
-            Http::fail(404, 'Audio non trovato');
-        }
-        if (!Media::verify($p['aid'], $_GET['e'] ?? null, $_GET['s'] ?? null)) {
-            Http::fail(403, 'Link non valido o scaduto');
-        }
-        Media::stream($a, ($_GET['dl'] ?? '') === '1');
     }
 
     // ── Admin ────────────────────────────────────────────────────────────────

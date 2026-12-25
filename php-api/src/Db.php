@@ -92,16 +92,20 @@ final class Db
         return str_replace(' ', 'T', $dbDate);
     }
 
+    /** File spostati dalla migrazione corrente ([da, a]), da riportare indietro se la transazione fallisce. */
+    private static array $renamed = [];
+
     private static function init(PDO $pdo): void
     {
-        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 11) {
+        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 12) {
             return;
         }
         $pdo->exec('BEGIN IMMEDIATE');
+        self::$renamed = [];
         try {
             // Un'altra richiesta puo' aver inizializzato mentre aspettavamo il lock.
             $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
-            if ($version >= 11) {
+            if ($version >= 12) {
                 $pdo->exec('COMMIT');
                 return;
             }
@@ -131,11 +135,75 @@ final class Db
             self::migrateV9($pdo);
             self::migrateV10($pdo);
             self::migrateV11($pdo);
-            $pdo->exec('PRAGMA user_version=11');
+            if ($version < 12) {
+                self::migrateV12($pdo);
+            }
+            $pdo->exec('PRAGMA user_version=12');
             $pdo->exec('COMMIT');
+            self::$renamed = [];
         } catch (Throwable $e) {
             $pdo->exec('ROLLBACK');
+            foreach (array_reverse(self::$renamed) as [$from, $to]) {
+                @rename($to, $from);
+            }
+            self::$renamed = [];
             throw $e;
+        }
+    }
+
+    /**
+     * Contenuti anche nei brani del repertorio: studio_take appartiene a un brano di prova (project_id)
+     * oppure a un brano (song_id), mai a entrambi. Gli audio delle cover (song_audio) diventano contenuti
+     * del brano: il file passa da data/audio/ a data/studio/; un audio senza file resta in song_audio.
+     */
+    private static function migrateV12(PDO $pdo): void
+    {
+        $cols = array_column($pdo->query('PRAGMA table_info(studio_take)')->fetchAll(), 'name');
+        if (!in_array('song_id', $cols, true)) {
+            $keep = 'id, project_id, user_id, title, description, kind, original_name, stored_name, ext, mime, size,
+                     duration_ms, trim_start_ms, trim_end_ms, peaks, base_take_id, offset_ms, sync_ms, base_start_ms,
+                     base_loop_start_ms, base_loop_end_ms, recorded_in_app, created_at, updated_at';
+            $pdo->exec('CREATE TABLE studio_take_new (
+                id INTEGER PRIMARY KEY, project_id INTEGER, song_id INTEGER, user_id INTEGER NOT NULL,
+                title VARCHAR NOT NULL, description VARCHAR,
+                kind VARCHAR NOT NULL,
+                original_name VARCHAR NOT NULL, stored_name VARCHAR NOT NULL UNIQUE,
+                ext VARCHAR NOT NULL, mime VARCHAR NOT NULL, size INTEGER NOT NULL,
+                duration_ms INTEGER,
+                trim_start_ms INTEGER, trim_end_ms INTEGER,
+                peaks TEXT,
+                base_take_id INTEGER, offset_ms INTEGER,
+                sync_ms INTEGER, base_start_ms INTEGER,
+                base_loop_start_ms INTEGER, base_loop_end_ms INTEGER,
+                recorded_in_app BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+                CHECK ((project_id IS NULL) <> (song_id IS NULL)))');
+            $pdo->exec("INSERT INTO studio_take_new ($keep) SELECT $keep FROM studio_take");
+            $pdo->exec('DROP TABLE studio_take');
+            $pdo->exec('ALTER TABLE studio_take_new RENAME TO studio_take');
+            $pdo->exec('CREATE INDEX IF NOT EXISTS ix_studio_take_project ON studio_take (project_id)');
+            $pdo->exec('CREATE INDEX IF NOT EXISTS ix_studio_take_base ON studio_take (base_take_id)');
+        }
+        $pdo->exec('CREATE INDEX IF NOT EXISTS ix_studio_take_song ON studio_take (song_id)');
+
+        $rows = $pdo->query('SELECT * FROM song_audio ORDER BY id')->fetchAll();
+        if ($rows === []) {
+            return;
+        }
+        $dir = Media::studioDir();
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new RuntimeException('Cartella dei contenuti non disponibile');
+        }
+        foreach ($rows as $a) {
+            $from = Media::audioPath($a['stored_name']);
+            $to = Media::studioPath($a['stored_name']);
+            if (!is_file($from) || !@rename($from, $to)) {
+                Http::log("migrateV12: audio {$a['id']} non convertito, file mancante o non spostabile");
+                continue;
+            }
+            self::$renamed[] = [$from, $to];
+            Studio::insertAudioAsTake('song_id', (int)$a['song_id'], $a);
+            $pdo->prepare('DELETE FROM song_audio WHERE id = ?')->execute([$a['id']]);
         }
     }
 

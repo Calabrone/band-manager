@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Circle, Clock, Download, Pencil, Repeat, Trash2 } from 'lucide-react'
 import client from '../api/client'
@@ -16,6 +16,7 @@ import { formatClock } from '../lib/loop'
 import ShareButton from '../components/ShareButton'
 import { useShare } from '../lib/useShare'
 import { useDeepLink, useFocusTarget } from '../lib/useDeepLink'
+import { belongsTo, recordPath, takeOwner, takePath } from '../lib/takeOwner'
 
 function TakeEditDialog({ take, onClose, onSaved }) {
   const [title, setTitle] = useState(take.title)
@@ -89,12 +90,16 @@ function MarkerDialog({ ms, onClose, onSave }) {
 }
 
 export default function StudioTake() {
-  const { pid, tid } = useParams()
+  const routeParams = useParams()
+  const { tid } = routeParams
+  // Brano di prova (/studio/:pid/takes/:tid) o brano del repertorio (/songs/:id/takes/:tid)
+  const owner = useMemo(() => takeOwner(routeParams), [routeParams.pid, routeParams.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const navigate = useNavigate()
   const location = useLocation()
   const { user } = useAuth()
   const playerRef = useRef(null)
   const [take, setTake] = useState(null)
+  // { type, id, title, bpm } del proprietario, dal server
   const [project, setProject] = useState(null)
   const [markers, setMarkers] = useState([])
   const [comments, setComments] = useState([])
@@ -124,23 +129,28 @@ export default function StudioTake() {
     let cancelled = false
     Promise.all([
       client.get(`/studio/takes/${tid}`),
-      client.get(`/studio/projects/${pid}`),
       client.get(`/studio/takes/${tid}/markers`),
       client.get(`/studio/takes/${tid}/comments`),
-    ]).then(([t, p, m, c]) => {
+    ]).then(([t, m, c]) => {
       if (cancelled) return
+      // Contenuto passato a un altro proprietario (promozione, spostamento): stesso link, percorso giusto
+      if (!belongsTo(t.data, owner)) {
+        const real = takeOwner(t.data.owner.type === 'project' ? { pid: t.data.owner.id } : { id: t.data.owner.id })
+        navigate(takePath(real, tid) + location.search, { replace: true })
+        return
+      }
       setTake(t.data)
-      setProject(p.data)
+      setProject(t.data.owner)
       setMarkers(m.data)
       setComments(c.data)
-      setCtx({ lastProjectId: p.data.id, lastTakeId: t.data.id })
+      setCtx(owner.type === 'project' ? { lastProjectId: t.data.owner.id, lastTakeId: t.data.id } : { lastTakeId: t.data.id })
     }).catch((err) => {
       if (cancelled) return
       if (err?.response?.status === 404) setNotFound(true)
       else setError(errorText(err, 'Impossibile caricare il contenuto'))
     })
     return () => { cancelled = true }
-  }, [pid, tid, setCtx])
+  }, [owner, tid, setCtx]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const loaded = !!take && !!project
   // Il marker indicato dal link: posizione iniziale del player
@@ -160,7 +170,7 @@ export default function StudioTake() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-gray-500">
         <p className="text-sm">Contenuto non trovato</p>
-        <Link to={`/studio/${pid}`} className="text-sm text-purple-400">Torna al brano</Link>
+        <Link to={owner.base} className="text-sm text-purple-400">Torna al brano</Link>
       </div>
     )
   }
@@ -207,7 +217,7 @@ export default function StudioTake() {
     setConfirmDelete(false)
     try {
       await client.delete(`/studio/takes/${tid}`)
-      navigate(`/studio/${pid}`, { replace: true })
+      navigate(owner.base, { replace: true })
     } catch (err) {
       setError(errorText(err, 'Eliminazione non riuscita'))
     }
@@ -219,8 +229,8 @@ export default function StudioTake() {
     setTimeout(() => document.getElementById(`c-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
   }
 
-  const sharePath = `/studio/${pid}/takes/${tid}`
-  const shareCtx = { title: project.title, item: take.title }
+  const sharePath = takePath(owner, tid)
+  const shareCtx = { title: project.title, item: take.title, owner: owner.type }
   const menuItems = [
     { icon: Clock, label: 'Condividi da questo punto', onClick: () => {
       const time = Math.round(playerRef.current?.getPosition() ?? 0)
@@ -242,7 +252,7 @@ export default function StudioTake() {
   return (
     <div className="min-h-screen pb-8">
       <header className="flex items-center gap-2 px-4 py-3 bg-gray-950 border-b border-gray-800 sticky top-0 z-20">
-        <button onClick={() => navigate(`/studio/${pid}`)} className="p-1 -ml-1 text-gray-400 hover:text-gray-200" aria-label="Indietro">
+        <button onClick={() => navigate(owner.base)} className="p-1 -ml-1 text-gray-400 hover:text-gray-200" aria-label="Indietro">
           <ArrowLeft className="w-6 h-6" />
         </button>
         <div className="flex-1 min-w-0">
@@ -263,7 +273,7 @@ export default function StudioTake() {
           <button
             type="button"
             data-tour="overdub-btn"
-            onClick={() => navigate(`/studio/${pid}/record?over=${tid}`)}
+            onClick={() => navigate(recordPath(owner, tid))}
             className={`${btnSecondary} !py-2 !px-3 !text-xs`}
           >
             <Circle className="w-3 h-3 text-red-400 fill-current" /> Registra sopra

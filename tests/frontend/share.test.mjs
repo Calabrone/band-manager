@@ -69,6 +69,9 @@ test('shareText: testi con e senza nome del gruppo', () => {
   assert.equal(shareText('take', { title: 'Idea', item: 'Basso', loop: { a: 83000, b: 105000 } }),
     '«Basso» (brano di prova «Idea») loop 1:23–1:45')
   assert.equal(shareText('take', { title: 'Idea', item: 'Basso' }), '«Basso» (brano di prova «Idea»)')
+  // contenuto di un brano del repertorio (spec song-takes)
+  assert.equal(shareText('take', { title: 'Wish', item: 'Basso', owner: 'song', time: 5000 }), '«Basso» (brano «Wish») da 0:05')
+  assert.equal(buildSharePath('/songs/3/takes/9', { t: 5000 }), '/songs/3/takes/9?t=5000')
   assert.equal(shareText('marker', { title: 'Basso', item: 'Rit', time: 5000 }), 'Marker «Rit» a 0:05 in «Basso»')
   assert.equal(shareText('comment', { title: 'Wish', author: 'gigi' }), 'Commento di gigi su «Wish»')
 })

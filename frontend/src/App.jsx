@@ -55,6 +55,8 @@ function AppRoutes() {
       <Route path="/songs/:id/edit" element={<ProtectedRoute><AddEditSong /></ProtectedRoute>} />
       <Route path="/songs/:id/lyrics" element={<ProtectedRoute><LyricsEdit /></ProtectedRoute>} />
       <Route path="/songs/:id/timing" element={<ProtectedRoute><LyricsTiming /></ProtectedRoute>} />
+      <Route path="/songs/:id/record" element={<ProtectedRoute><StudioRecord /></ProtectedRoute>} />
+      <Route path="/songs/:id/takes/:tid" element={<ProtectedRoute><StudioTake /></ProtectedRoute>} />
       <Route path="/studio" element={<ProtectedRoute><Studio /></ProtectedRoute>} />
       <Route path="/studio/new" element={<ProtectedRoute><StudioProjectEdit /></ProtectedRoute>} />
       <Route path="/studio/:pid" element={<ProtectedRoute><StudioProject /></ProtectedRoute>} />

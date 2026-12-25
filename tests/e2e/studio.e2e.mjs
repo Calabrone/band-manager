@@ -468,15 +468,81 @@ try {
   await waitFor(`document.body.innerText.includes('inedito') && !!document.querySelector('.fixed.inset-0')`, 6000, 'teleprompter')
   check('testo: lo schermo intero si apre', true)
 
+  // S10b registrazioni nei brani del repertorio (spec song-takes): «+» → Carica file, poi sovraincisione
+  const rsong = await api('POST', '/songs', { artist: 'Artista E2E', title: `Repertorio E2E ${Date.now()}`, category: 'da_provare', force: true }, token)
+  const rsid = rsong.data.id
+  let promoPid = null
+  let promoSid = null
+  try {
+    await go(`/songs/${rsid}`)
+    await waitFor(`!!document.querySelector('[data-testid="song-takes"]')`, 10000, 'sezione registrazioni del brano')
+    check('brano: sezione «Registrazioni delle prove»', await hasText('Registrazioni delle prove'))
+    await evaluate(`[...document.querySelectorAll('[data-testid="song-takes"] button')].find(b => b.textContent.includes('Aggiungi')).click()`)
+    await waitFor(`!!document.querySelector('[role=menu]')`, 5000, 'menu Registra / Carica file')
+    check('brano: il «+» offre Registra e Carica file', await evaluate(`(() => { const t = document.querySelector('[role=menu]').innerText; return t.includes('Registra') && t.includes('Carica file') })()`))
+    await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(b => b.textContent.includes('Carica file')).click()`)
+    await waitFor(`!!document.querySelector('input[type=file]')`)
+    await setFile(wav)
+    await waitFor(`document.body.innerText.includes('Audio ·')`, 10000, 'analisi del file (brano)')
+    await clickText('Carica')
+    await waitFor(`location.pathname.startsWith(${q(`/band/songs/${rsid}/takes/`)}) || location.pathname.startsWith(${q(`/songs/${rsid}/takes/`)})`, 20000, 'pagina del contenuto del brano')
+    const rtid = await lastTakeId()
+    const rtake = (await api('GET', `/studio/takes/${rtid}`, null, token)).data
+    check('brano: contenuto creato nel brano, con forma d\'onda', rtake.song_id === rsid && rtake.project_id === null && rtake.has_peaks, JSON.stringify({ song: rtake.song_id, peaks: rtake.has_peaks }))
+    await waitFor(`[...document.querySelectorAll('button')].some(b => b.title === 'Play' && !b.disabled)`, 15000, 'player del contenuto del brano')
+    check('brano: stesso player della Sala prove (titolo del brano in testata)', await hasText(rsong.data.title))
+
+    await clickText('Registra sopra')
+    await waitFor(`location.pathname.includes(${q(`/songs/${rsid}/record`)})`, 8000, 'registrazione sopra (brano)')
+    await waitFor(`document.body.innerText.includes('Attiva il microfono')`)
+    await clickText('Attiva il microfono')
+    await waitFor(`document.querySelector('canvas') && [...document.querySelectorAll('button')].some(b => b.textContent.includes('Registra') && !b.disabled && b.className.includes('red'))`, 15000, 'base del brano caricata e microfono attivo')
+    await clickText('Registra')
+    await waitFor(`document.body.innerText.includes('Registrazione in corso')`, 8000)
+    await sleep(2600)
+    await clickText('Ferma')
+    await waitFor(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Salva')`, 25000, 'revisione sovraincisione (brano)')
+    check('brano: pannello di allineamento in revisione', (await hasText('Allineamento')) && (await hasText('Base: «')))
+    await clickText('Salva')
+    await waitFor(`location.pathname.includes(${q(`/songs/${rsid}/takes/`)}) && Number(location.pathname.split('/takes/')[1]) !== ${rtid}`, 25000, 'contenuto sovrainciso del brano')
+    const rover = (await api('GET', `/studio/takes/${await lastTakeId()}`, null, token)).data
+    check('brano: sovraincisione salvata nel brano sopra la base', rover.song_id === rsid && rover.base_take_id === rtid && rover.recorded_in_app, JSON.stringify({ song: rover.song_id, base: rover.base_take_id }))
+    await go(`/songs/${rsid}`)
+    await waitFor(`document.body.innerText.includes('sopra a «')`, 10000, 'lista dei contenuti del brano')
+    check('brano: la lista mostra la sovraincisione', (await evaluate(`document.querySelectorAll('[data-testid="song-takes"] [data-share-id^="take-"]').length`)) === 2)
+
+    // Promozione: i contenuti passano al brano, il brano di prova mostra il collegamento
+    const pp = await api('POST', '/studio/projects', { title: `Promo E2E ${Date.now()}` }, token)
+    promoPid = pp.data.id
+    const pfd = new FormData()
+    pfd.append('kind', 'audio'); pfd.append('title', 'Dal progetto')
+    pfd.append('file', new Blob([fs.readFileSync(wav)]), 'p.wav')
+    const ptRes = await fetch(`${API}/studio/projects/${promoPid}/takes`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: pfd })
+    const ptId = (await ptRes.json()).id
+    await api('PUT', `/studio/projects/${promoPid}/status`, { status: 'pronto' }, token)
+    promoSid = (await api('POST', `/studio/projects/${promoPid}/promote`, { title: `Promosso E2E ${Date.now()}`, artist: 'Band E2E', category: 'proposta' }, token)).data.song_id
+    await go(`/studio/${promoPid}`)
+    await waitFor(`document.body.innerText.includes('Vai ai contenuti del brano')`, 10000, 'collegamento ai contenuti del brano promosso')
+    check('promozione: il brano di prova rimanda ai contenuti del brano', !(await hasText('Carica file')))
+    // il vecchio link al contenuto del progetto porta alla pagina giusta nel brano
+    await go(`/studio/${promoPid}/takes/${ptId}`)
+    await waitFor(`location.pathname.includes(${q(`/songs/${promoSid}/takes/${ptId}`)})`, 10000, 'reindirizzamento del vecchio link')
+    check('promozione: il vecchio link del contenuto porta al brano', true)
+  } finally {
+    if (promoSid) await api('DELETE', `/songs/${promoSid}`, null, token)
+    if (promoPid) await api('DELETE', `/studio/projects/${promoPid}`, null, token)
+    await api('DELETE', `/songs/${rsid}`, null, token)
+  }
+
   // S11 spostamento di una cover in Prove
   const song = await api('POST', '/songs', { artist: 'Artista E2E', title: `Cover E2E ${Date.now()}`, category: 'da_provare', force: true }, token)
   const sid = song.data.id
   await api('PUT', `/songs/${sid}/lyrics`, { lyrics: '[C]Testo della cover' }, token)
   await api('POST', `/songs/${sid}/comments`, { content: 'Commento da portare' }, token)
   const fd = new FormData()
-  fd.append('title', 'Audio da portare'); fd.append('recorded_on', '2026-03-07')
+  fd.append('kind', 'audio'); fd.append('title', 'Audio da portare')
   fd.append('file', new Blob([fs.readFileSync(wav)]), 'cover.wav')
-  const aud = await fetch(`${API}/songs/${sid}/audios`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd })
+  const aud = await fetch(`${API}/songs/${sid}/takes`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd })
   check('spostamento: audio di prova caricato sulla cover', aud.status === 201, String(aud.status))
   let movedPid = null
   try {
@@ -484,7 +550,7 @@ try {
     await waitFor(`[...document.querySelectorAll('button')].some(b => b.title === 'Sposta in Prove')`, 10000, 'azione Sposta in Prove')
     await clickTitle('Sposta in Prove')
     await waitFor(`document.body.innerText.includes('Si perdono i like')`, 8000, 'riepilogo')
-    check('spostamento: il riepilogo elenca ciò che viaggia', (await hasText('il testo, 1 commento, 1 audio')) , await evaluate(`document.body.innerText.slice(0, 400)`))
+    check('spostamento: il riepilogo elenca ciò che viaggia', (await hasText('il testo, 1 commento, 1 registrazione')) , await evaluate(`document.body.innerText.slice(0, 400)`))
     await clickText('Sposta')
     await waitFor(`location.pathname.includes('/studio/') && !location.pathname.includes('/songs/')`, 15000, 'apertura del brano di prova')
     movedPid = Number(await evaluate(`location.pathname.split('/').pop()`))

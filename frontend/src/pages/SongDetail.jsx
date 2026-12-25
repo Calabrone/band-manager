@@ -46,14 +46,15 @@ export default function SongDetail() {
   const [pickingCover, setPickingCover] = useState(false)
   const [moving, setMoving] = useState(null) // null | { message, busy, error }
 
-  // Link condiviso: ?focus=lyrics|media|comments|audio-<id>|video-<id>|comment-<id>
+  // Link condiviso: ?focus=lyrics|media|comments|take-<id>|video-<id>|comment-<id>
+  // (i vecchi audio-<id> non esistono più dopo la conversione in registrazioni: «Elemento non più disponibile»)
   const share = useShare()
   const { focus, consume } = useDeepLink()
   const [mediaReady, setMediaReady] = useState(false)
   const [commentsReady, setCommentsReady] = useState(false)
   const focusReady = !loading && (
     !focus ? false
-      : ['media', 'audio', 'video'].includes(focus.kind) ? mediaReady
+      : ['media', 'audio', 'take', 'video'].includes(focus.kind) ? mediaReady
         : ['comments', 'comment'].includes(focus.kind) ? commentsReady
           : true
   )
@@ -104,10 +105,10 @@ export default function SongDetail() {
     setMoving({ message: 'Preparo il riepilogo…', busy: true, error: '' })
     let comments = []
     let videos = []
-    let audios = []
+    let takes = []
     try {
-      ;[comments, videos, audios] = (await Promise.all([
-        client.get(`/songs/${id}/comments`), client.get(`/songs/${id}/videos`), client.get(`/songs/${id}/audios`),
+      ;[comments, videos, takes] = (await Promise.all([
+        client.get(`/songs/${id}/comments`), client.get(`/songs/${id}/videos`), client.get(`/songs/${id}/takes`),
       ])).map((r) => r.data)
     } catch {
       // il riepilogo è solo informativo: si può spostare lo stesso
@@ -115,8 +116,8 @@ export default function SongDetail() {
     const carried = [
       song.lyrics ? 'il testo' : null,
       comments.length ? plural(comments.length, 'commento', 'commenti') : null,
-      audios.length ? plural(audios.length, 'audio', 'audio') : null,
-      videos.length ? plural(videos.length, 'video', 'video') : null,
+      takes.length ? plural(takes.length, 'registrazione', 'registrazioni') : null,
+      videos.length ? plural(videos.length, 'link video', 'link video') : null,
     ].filter(Boolean)
     const back = song.studio_project_id ? ' Il brano torna nel brano di prova da cui era stato promosso.' : ' Diventa un brano di prova in stato «Idea».'
     setMoving({
@@ -263,8 +264,8 @@ export default function SongDetail() {
         </div>
       )}
 
-      {/* Video e audio delle prove */}
-      <SongMedia songId={id} shareCtx={shareCtx} onLoaded={() => setMediaReady(true)} />
+      {/* Video e registrazioni delle prove */}
+      <SongMedia songId={id} title={song.title} shareCtx={shareCtx} onLoaded={() => setMediaReady(true)} />
 
       {/* Re-enrich */}
       <div className="px-4 mb-4">

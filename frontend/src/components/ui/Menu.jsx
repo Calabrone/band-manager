@@ -4,22 +4,25 @@ import { MoreVertical } from 'lucide-react'
 /**
  * Menu ⋮: bottom sheet sotto i 640 px, popover sopra. Voci: { icon, label, onClick, danger?, hidden? }.
  * Ha data-no-swipe: i gesti di swipe non partono da qui.
+ * trigger (facoltativo): (open) => elemento che apre il menu, al posto del pulsante ⋮.
  */
-export default function Menu({ items, label = 'Altre azioni', tour }) {
+export default function Menu({ items, label = 'Altre azioni', tour, trigger }) {
   const [open, setOpen] = useState(false)
   const visible = items.filter((i) => !i.hidden)
   if (visible.length === 0) return null
 
   return (
     <div data-no-swipe className="relative" data-tour={tour}>
-      <button
-        onClick={() => setOpen(true)}
-        className="p-2 text-gray-400 hover:text-gray-200 rounded-lg"
-        aria-label={label}
-        aria-haspopup="menu"
-      >
-        <MoreVertical className="w-5 h-5" />
-      </button>
+      {trigger ? trigger(() => setOpen(true)) : (
+        <button
+          onClick={() => setOpen(true)}
+          className="p-2 text-gray-400 hover:text-gray-200 rounded-lg"
+          aria-label={label}
+          aria-haspopup="menu"
+        >
+          <MoreVertical className="w-5 h-5" />
+        </button>
+      )}
       {open && (
         <>
           <div className="fixed inset-0 z-40 bg-black/50 sm:bg-transparent" onClick={() => setOpen(false)} />
