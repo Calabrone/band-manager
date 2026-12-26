@@ -21,6 +21,8 @@ done
 grep -q "\"src\":\"${BASE}icon-192.png\"" "$manifest" && ok "manifest: icone sotto $BASE" || bad "manifest: icone non sotto $BASE"
 esc="$(printf '%s' "$BASE" | sed 's#/#\\/#g')"   # /band/ -> \/band\/  (come serializzato nella regex di sw.js)
 grep -qF "registerRoute(/${esc}api\\/" dist/sw.js && ok "sw.js: NetworkOnly su ${BASE}api/" || bad "sw.js: regola NetworkOnly per ${BASE}api/ mancante"
+# Le navigazioni verso l'API (download «…/file?…&dl=1») non devono ricevere index.html dal service worker
+grep -qF "denylist:[/^${esc}api\\/" dist/sw.js && ok "sw.js: navigazioni verso ${BASE}api/ escluse dal fallback" || bad "sw.js: navigateFallbackDenylist per ${BASE}api/ mancante"
 [[ -f dist/.htaccess ]] && ok "dist/.htaccess presente" || bad "dist/.htaccess mancante"
 if [[ "$BASE" == "/" ]]; then
   ! grep -q '/band/' dist/index.html dist/manifest.webmanifest && ok "nessun /band/ residuo" || bad "/band/ residuo con base /"

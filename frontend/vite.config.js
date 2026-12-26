@@ -38,6 +38,9 @@ export default defineConfig({
         globIgnores: ['**/mediapipe/**'],
         // Gestione delle notifiche push (eventi push e notificationclick), in public/push-sw.js
         importScripts: ['push-sw.js'],
+        // Una navigazione verso l'API (es. «Scarica il file»: …/file?…&dl=1) deve arrivare al server:
+        // senza questa esclusione il service worker risponde con index.html e il router porta alla home.
+        navigateFallbackDenylist: [new RegExp(`^${BASE}api/`)],
         runtimeCaching: [
           {
             // Le chiamate API vanno sempre in rete. Gli stream dei file (audio/video, con Range) restano

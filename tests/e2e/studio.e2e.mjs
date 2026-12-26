@@ -183,6 +183,22 @@ try {
   check('timeline: forma d\'onda disegnata', painted > 100, `${painted} pixel chiari`)
   check('conteggio/volume/zoom visibili (riepilogo del pannello Ascolto)', (await hasText('conteggio spento')) && (await hasText('×1.0')))
 
+  // Download dal menu ⋮: parte il file e si resta sulla pagina (il service worker non deve rispondere con l'app)
+  await waitFor(`!!navigator.serviceWorker?.controller`, 10000, 'service worker attivo')
+  const dlDir = path.join(tmp, 'downloads')
+  fs.mkdirSync(dlDir, { recursive: true })
+  await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir })
+  const downloads = []
+  cdp.on((m) => { if (m.method === 'Page.downloadWillBegin') downloads.push(m.params) })
+  const pageBefore = await evaluate('location.pathname')
+  await evaluate(`document.querySelector('header button[aria-label="Altre azioni"]').click()`)
+  await waitFor(`!!document.querySelector('[role=menu]')`, 5000, 'menu ⋮ del contenuto')
+  await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(b => b.textContent.includes('Scarica il file')).click()`)
+  for (let i = 0; i < 40 && !downloads.length; i++) await sleep(150)
+  await sleep(500)
+  check('download: «Scarica il file» avvia il download del file', downloads.length === 1 && downloads[0].suggestedFilename === 'riff.wav', JSON.stringify(downloads.map((d) => d.suggestedFilename)))
+  check('download: si resta sulla pagina del contenuto', (await evaluate('location.pathname')) === pageBefore, await evaluate('location.pathname'))
+
   await clickTitle('Play')
   await sleep(900)
   const playing = await clock()
