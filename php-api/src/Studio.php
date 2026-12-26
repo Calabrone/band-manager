@@ -23,6 +23,7 @@ final class Studio
     private const PEAKS_MAX_BYTES = 120000;
     /** Tolleranza sulla durata dichiarata dal client (metadata dei browser imprecisi). */
     private const DURATION_SLACK_MS = 500;
+    private const CHAIN_MAX = 20;
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -268,8 +269,46 @@ final class Studio
                     'peaks' => $b['peaks'] === null ? null : json_decode($b['peaks'], true),
                 ];
             }
+            $out['chain'] = self::chainOut($t);
         }
         return $out;
+    }
+
+    /**
+     * Catena delle basi di un contenuto: [base diretta, base della base, …]. Ogni voce porta i propri parametri di
+     * allineamento verso la sua base. Si ferma a una base mancante, a un ciclo o dopo CHAIN_MAX livelli.
+     */
+    private static function chainOut(array $t): array
+    {
+        $chain = [];
+        $seen = [(int)$t['id'] => true];
+        $next = self::n($t['base_take_id']);
+        while ($next !== null && !isset($seen[$next]) && count($chain) < self::CHAIN_MAX) {
+            $b = Db::one('SELECT * FROM studio_take WHERE id = ?', [$next]);
+            if ($b === null) break;
+            $seen[$next] = true;
+            $chain[] = [
+                'id' => (int)$b['id'],
+                'title' => $b['title'],
+                'username' => Routes::username((int)$b['user_id']),
+                'kind' => $b['kind'],
+                'mime' => $b['mime'],
+                'original_name' => $b['original_name'],
+                'size' => (int)$b['size'],
+                'duration_ms' => self::n($b['duration_ms']),
+                'trim_start_ms' => self::n($b['trim_start_ms']),
+                'trim_end_ms' => self::n($b['trim_end_ms']),
+                'file_url' => self::fileUrl($b),
+                'base_take_id' => self::n($b['base_take_id']),
+                'offset_ms' => self::n($b['offset_ms']),
+                'sync_ms' => self::n($b['sync_ms']),
+                'base_start_ms' => self::n($b['base_start_ms']),
+                'base_loop_start_ms' => self::n($b['base_loop_start_ms']),
+                'base_loop_end_ms' => self::n($b['base_loop_end_ms']),
+            ];
+            $next = self::n($b['base_take_id']);
+        }
+        return $chain;
     }
 
     private static function markerOut(array $m): array

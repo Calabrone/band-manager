@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import client from '../../api/client'
 import { createBufferEngine, createMediaEngine, engineKindFor, getAudioContext, loadBuffer } from '../../lib/engines'
 import { computePeaks } from '../../lib/peaks'
-import { baseTimeFor } from '../../lib/sync'
+import { chainSegments, chainTimeFor, levelParams } from '../../lib/sync'
 
 const NO_LOOP = { a: 0, b: 0, active: false }
 const DRIFT_MS = 40
@@ -10,17 +10,19 @@ const CHECK_EVERY_MS = 250
 // Per un audio si prova prima lo streaming con <audio> (pronto in un attimo); se i metadati non arrivano entro questo tempo
 // si aspetta il download completo, come prima.
 const STREAM_WAIT_MS = 8000
+// Fin dove si cerca l'ingresso di un livello che non è ancora partito
+const ENTRY_HORIZON_MS = 30 * 60 * 1000
 // Lo streaming parte da solo con i metadati; il download completo comincia appena arrivano (o dopo questo tempo),
 // così le due richieste non si contendono la banda proprio all'inizio.
 const BUFFER_START_MS = 1500
 const UNPLAYABLE = 'Questo dispositivo non riesce a riprodurre il formato: scarica il file per ascoltarlo.'
 
 /**
- * Motori di riproduzione di un contenuto della Sala prove, ed eventuale base della sovraincisione.
+ * Motori di riproduzione di un contenuto della Sala prove e di tutta la catena delle sue basi (sovraincisioni).
  *  • Video: <video> (elemento passato in `videoRef`). Audio: Web Audio (decodificato) o <audio> se enorme/non decodificabile.
- *  • Con una base: un secondo motore Web Audio suona la base allineata col modello di lib/sync.js
- *    (b(t) = t − sync − offset + base_start), ricontrollata ogni 250 ms e a ogni giro del loop.
- * Ritorna lo stato e un oggetto `api` stabile (play, pause, seek, setLoop, setOffset, setVolume, getPosition…).
+ *  • Con delle basi: un motore Web Audio per livello (take.chain: base, base della base…), allineato col modello di
+ *    lib/sync.js composto livello per livello (chainTimeFor), ricontrollato ogni 250 ms e a ogni giro di un loop.
+ * Ritorna lo stato e un oggetto `api` stabile (play, pause, seek, setLoop, setOffset, setVolume, getVolumes, getPosition…).
  */
 export default function usePlayback(take, videoRef) {
   const [status, setStatus] = useState('loading') // loading | ready | error
@@ -31,16 +33,18 @@ export default function usePlayback(take, videoRef) {
   const [localPeaks, setLocalPeaks] = useState(null)
 
   const main = useRef(null)
-  const base = useRef(null)
+  const levels = useRef([]) // motori dei livelli 1…n (indice k-1), null se un livello non si può riprodurre
   const playingRef = useRef(false)
   const takeRef = useRef(take)
   const volumeRef = useRef(1)
+  const levelVolumes = useRef([]) // volumi dei livelli 1…n (indice k-1)
   takeRef.current = take
   const offsetRef = useRef(take.offset_ms || 0)
   const loopRef = useRef(NO_LOOP)
   // L'URL firmato cambia a ogni richiesta (nuova scadenza): il contenuto si riconosce dal percorso, senza query
   const fileKey = take.file_url.split('?')[0]
-  const baseKey = take.base ? take.base.file_url.split('?')[0] : null
+  const chain = chainOf(take)
+  const chainKey = chain.map((c) => c.file_url.split('?')[0]).join('|')
 
   // ── Caricamento ──
   useEffect(() => {
@@ -74,9 +78,9 @@ export default function usePlayback(take, videoRef) {
       m.on('pause', () => {
         playingRef.current = false
         setPlaying(false)
-        base.current?.pause()
+        levels.current.forEach((e) => e?.pause())
       })
-      m.on('ended', () => base.current?.pause())
+      m.on('ended', () => levels.current.forEach((e) => e?.pause()))
     }
 
     /** Forma d'onda e durata dal buffer decodificato; la forma d'onda mancante sul server si salva una volta sola. */
@@ -227,34 +231,44 @@ export default function usePlayback(take, videoRef) {
       return createMediaEngine(el)
     }
 
-    async function loadBase() {
-      if (!t.base) return null
-      try {
-        const ctx = getAudioContext()
-        const buffer = await loadBuffer(ctx, t.base.file_url, { signal: ctrl.signal })
-        const engine = createBufferEngine({ ctx, buffer })
-        const a = t.base_loop_start_ms
-        const b = t.base_loop_end_ms
-        engine.setLoop(Number.isInteger(a) && Number.isInteger(b) ? { a, b, active: true } : NO_LOOP)
-        return engine
-      } catch (err) {
-        if (!cancelled && err?.name !== 'AbortError') {
-          setBaseError('La base non si può riprodurre su questo dispositivo: si sente solo questo contenuto.')
+    /** Un motore per livello della catena; il loop di un livello è quello del contenuto che lo usa come base. */
+    async function loadLevels() {
+      const list = chainOf(t)
+      const failed = []
+      const engines = await Promise.all(list.map(async (lvl, i) => {
+        try {
+          const ctx = getAudioContext()
+          const buffer = await loadBuffer(ctx, lvl.file_url, { signal: ctrl.signal })
+          const engine = createBufferEngine({ ctx, buffer })
+          const owner = i === 0 ? t : list[i - 1]
+          const a = owner.base_loop_start_ms
+          const b = owner.base_loop_end_ms
+          engine.setLoop(Number.isInteger(a) && Number.isInteger(b) && b > a ? { a, b, active: true } : NO_LOOP)
+          engine.setVolume(levelVolumes.current[i] ?? 1)
+          return engine
+        } catch (err) {
+          if (err?.name !== 'AbortError') failed.push(lvl.title)
+          return null
         }
-        return null
+      }))
+      if (!cancelled && failed.length) {
+        setBaseError(list.length === 1
+          ? 'La base non si può riprodurre su questo dispositivo: si sente solo questo contenuto.'
+          : `Non si può riprodurre su questo dispositivo: ${failed.map((x) => `«${x}»`).join(', ')}. Si sente il resto.`)
       }
+      return engines
     }
 
     ;(async () => {
       try {
-        const [m, b] = await Promise.all([loadMain(), loadBase()])
+        const [m, ls] = await Promise.all([loadMain(), loadLevels()])
         if (cancelled || !m) {
           m?.destroy()
-          b?.destroy()
+          ls.forEach((e) => e?.destroy())
           return
         }
         main.current = m
-        base.current = b
+        levels.current = ls
         wireMain(m)
         m.setLoop(loopRef.current)
         setStatus('ready')
@@ -271,83 +285,97 @@ export default function usePlayback(take, videoRef) {
       cancelled = true
       ctrl.abort()
       main.current?.destroy()
-      base.current?.destroy()
+      levels.current.forEach((e) => e?.destroy())
       main.current = null
-      base.current = null
+      levels.current = []
       cleanups.forEach((fn) => fn())
     }
     // il contenuto cambia solo con un nuovo id o un nuovo file; videoRef è stabile
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [take.id, fileKey, baseKey])
+  }, [take.id, fileKey, chainKey])
 
-  // ── Allineamento della base ──
+  // ── Allineamento dei livelli ──
   const api = useMemo(() => {
-    const params = () => ({
-      sync_ms: takeRef.current.sync_ms || 0,
-      offset_ms: offsetRef.current,
-      base_start_ms: takeRef.current.base_start_ms || 0,
-      base_loop_start_ms: takeRef.current.base_loop_start_ms,
-      base_loop_end_ms: takeRef.current.base_loop_end_ms,
-    })
+    /** Parametri di ogni livello verso il successivo: il contenuto aperto usa l'allineamento attuale del player. */
+    const paramsList = () => {
+      const t = takeRef.current
+      const list = chainOf(t)
+      return [levelParams(t, offsetRef.current), ...list.slice(0, -1).map((c) => levelParams(c))].slice(0, list.length)
+    }
+    const loopLenOf = (p) => {
+      const a = p.base_loop_start_ms
+      const b = p.base_loop_end_ms
+      return Number.isInteger(a) && Number.isInteger(b) && b > a ? b - a : 0
+    }
 
-    /** Riallinea la base alla posizione del contenuto: la riposiziona e, se serve, la fa partire (anche in ritardo). */
-    function syncBase(shouldPlay, delaySec = 0) {
-      const b = base.current
+    /** Riallinea il livello k alla posizione del contenuto: lo riposiziona e, se serve, lo fa partire (anche in ritardo). */
+    function syncLevel(k, shouldPlay, delaySec = 0, pl = paramsList()) {
+      const e = levels.current[k - 1]
       const m = main.current
-      if (!b || !m) return
-      const p = params()
+      if (!e || !m) return
       const mainPos = m.position()
-      b.pause()
-      const at = baseTimeFor(mainPos, p)
+      e.pause()
+      const at = chainTimeFor(mainPos, pl, k)
       if (at === null) {
-        b.seek(p.base_start_ms)
-        if (shouldPlay) b.play(delaySec + (p.sync_ms + p.offset_ms - mainPos) / 1000)
+        // non è ancora partito: si cerca il suo ingresso e lo si programma
+        const entry = chainSegments(mainPos, mainPos + ENTRY_HORIZON_MS, pl.slice(0, k))[k][0]
+        if (!entry) return
+        e.seek(entry.from)
+        if (shouldPlay) e.play(delaySec + (entry.at - mainPos) / 1000)
       } else {
-        b.seek(at)
-        const ended = at >= b.duration() - 20 && !(Number.isInteger(p.base_loop_end_ms) && p.base_loop_end_ms > (p.base_loop_start_ms ?? 0))
-        if (shouldPlay && !ended) b.play(delaySec)
+        e.seek(at)
+        const ended = at >= e.duration() - 20 && !loopLenOf(pl[k - 1])
+        if (shouldPlay && !ended) e.play(delaySec)
       }
     }
 
-    /** Se la base si è staccata di più di 40 ms dal punto atteso, la riallinea. */
+    /** Riallinea tutti i livelli da `from` in su. */
+    function syncAll(shouldPlay, delaySec = 0, from = 1) {
+      const pl = paramsList()
+      for (let k = from; k <= levels.current.length; k++) syncLevel(k, shouldPlay, delaySec, pl)
+    }
+
+    /** Se un livello si è staccato di più di 40 ms dal punto atteso, lo riallinea. */
     function checkDrift(mainPos) {
-      const b = base.current
-      if (!b) return
-      const p = params()
-      const expected = baseTimeFor(mainPos, p)
-      if (expected === null) return
-      const loopLen = Number.isInteger(p.base_loop_end_ms) && Number.isInteger(p.base_loop_start_ms) ? p.base_loop_end_ms - p.base_loop_start_ms : 0
-      if (!b.isPlaying()) {
-        if (expected < b.duration() - 20 || loopLen > 0) syncBase(true)
-        return
-      }
-      let diff = Math.abs(b.position() - expected)
-      if (loopLen > 0) {
-        diff %= loopLen
-        diff = Math.min(diff, loopLen - diff)
-      }
-      if (diff > DRIFT_MS) syncBase(true)
+      const pl = paramsList()
+      levels.current.forEach((e, i) => {
+        if (!e) return
+        const k = i + 1
+        const expected = chainTimeFor(mainPos, pl, k)
+        if (expected === null) return
+        const loopLen = loopLenOf(pl[k - 1])
+        if (!e.isPlaying()) {
+          if (expected < e.duration() - 20 || loopLen > 0) syncLevel(k, true, 0, pl)
+          return
+        }
+        let diff = Math.abs(e.position() - expected)
+        if (loopLen > 0) {
+          diff %= loopLen
+          diff = Math.min(diff, loopLen - diff)
+        }
+        if (diff > DRIFT_MS) syncLevel(k, true, 0, pl)
+      })
     }
 
     return {
       async play(delaySec = 0) {
         const m = main.current
         if (!m) return
-        syncBase(true, delaySec)
+        syncAll(true, delaySec)
         try {
           await m.play(delaySec)
         } catch (err) {
-          base.current?.pause()
+          levels.current.forEach((e) => e?.pause())
           throw err
         }
       },
       pause() {
         main.current?.pause()
-        base.current?.pause()
+        levels.current.forEach((e) => e?.pause())
       },
       seek(ms) {
         main.current?.seek(ms)
-        if (base.current) syncBase(playingRef.current)
+        syncAll(playingRef.current)
       },
       setLoop(l) {
         loopRef.current = l
@@ -355,39 +383,66 @@ export default function usePlayback(take, videoRef) {
       },
       setOffset(ms) {
         offsetRef.current = ms
-        if (base.current) syncBase(playingRef.current)
+        syncAll(playingRef.current)
       },
+      /** which = 'main', oppure il livello 1…n ('base' = livello 1). */
       setVolume(which, v) {
-        const e = which === 'base' ? base.current : main.current
-        if (which !== 'base') volumeRef.current = v
-        e?.setVolume(v)
+        const k = which === 'base' ? 1 : which
+        if (Number.isInteger(k) && k >= 1) {
+          levelVolumes.current[k - 1] = v
+          levels.current[k - 1]?.setVolume(v)
+        } else {
+          volumeRef.current = v
+          main.current?.setVolume(v)
+        }
       },
+      /** Volumi di tutti i livelli: [contenuto aperto, base, base della base, …]. */
+      getVolumes: () => [volumeRef.current, ...chainOf(takeRef.current).map((_, i) => levelVolumes.current[i] ?? 1)],
+      getOffset: () => offsetRef.current,
       getPosition: () => main.current?.position() ?? 0,
       isPlaying: () => playingRef.current,
-      syncBase,
+      syncAll,
       checkDrift,
     }
   }, [])
 
-  // Con una base: a ogni giro del loop del contenuto e ogni 250 ms si riallinea
+  // Con delle basi: a ogni giro del loop del contenuto (o di un livello) e ogni 250 ms si riallinea
   useEffect(() => {
-    if (!playing || !base.current) return undefined
+    if (!playing || !levels.current.some(Boolean)) return undefined
     let id
     let last = api.getPosition()
+    let lastLevels = levels.current.map((e) => e?.position() ?? 0)
     let lastCheck = performance.now()
     const tick = (now) => {
       id = requestAnimationFrame(tick)
       const pos = api.getPosition()
-      if (pos < last - 150) api.syncBase(true)
-      else if (now - lastCheck > CHECK_EVERY_MS) {
-        lastCheck = now
-        api.checkDrift(pos)
+      const lv = levels.current.map((e) => e?.position() ?? 0)
+      if (pos < last - 150) api.syncAll(true)
+      else {
+        // un livello che torna indietro (giro del suo loop) trascina i livelli sopra di lui
+        const wrapped = lv.findIndex((p, i) => i < lv.length - 1 && levels.current[i]?.isPlaying() && p < lastLevels[i] - 150)
+        if (wrapped >= 0) api.syncAll(true, 0, wrapped + 2)
+        else if (now - lastCheck > CHECK_EVERY_MS) {
+          lastCheck = now
+          api.checkDrift(pos)
+        }
       }
       last = pos
+      // posizioni rilette dopo un eventuale riallineamento: un salto voluto non conta come giro del loop
+      lastLevels = levels.current.map((e) => e?.position() ?? 0)
     }
     id = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(id)
   }, [playing, status, api])
 
-  return { status, error, baseError, duration, playing, localPeaks, hasBase: !!take.base, api }
+  const levelInfo = useMemo(() => chain.map((c) => ({ id: c.id, title: c.title, username: c.username })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chainKey])
+  return { status, error, baseError, duration, playing, localPeaks, hasBase: chain.length > 0, levels: levelInfo, api }
+}
+
+/** Catena delle basi di un contenuto; senza `chain` (risposte vecchie) vale la sola base diretta. */
+export function chainOf(take) {
+  if (Array.isArray(take?.chain) && take.chain.length) return take.chain
+  return take?.base ? [take.base] : []
 }

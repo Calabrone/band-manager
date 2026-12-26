@@ -9,6 +9,7 @@ import { useOnboarding } from '../context/OnboardingContext'
 import { trackStep } from '../lib/onboarding'
 import ConfirmDialog from '../components/ConfirmDialog'
 import LoopPlayer from '../components/studio/LoopPlayer'
+import DownloadSheet from '../components/studio/DownloadSheet'
 import MarkerList from '../components/studio/MarkerList'
 import StudioComments from '../components/studio/StudioComments'
 import { Field, Modal, btnPrimary, btnSecondary, errorText, formatDateTime, formatSize, inputCls } from '../components/studio/ui'
@@ -107,6 +108,7 @@ export default function StudioTake() {
   const [notFound, setNotFound] = useState(false)
   const [markerAt, setMarkerAt] = useState(null)
   const [editing, setEditing] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   // Link condiviso: ?t=<ms>, ?a=&b= (loop), ?focus=marker-<id>|comment-<id>
   const { focus, time: linkTime, loop: linkLoop, consume } = useDeepLink()
@@ -240,7 +242,7 @@ export default function StudioTake() {
       const l = playerRef.current?.getLoop() ?? activeLoop
       if (l) share({ kind: 'take', ctx: { ...shareCtx, loop: l }, path: sharePath, params: { a: l.a, b: l.b } })
     } },
-    { icon: Download, label: 'Scarica il file', onClick: () => { window.location.href = `${take.file_url}&dl=1` } },
+    { icon: Download, label: 'Scarica…', onClick: () => setDownloading(true) },
     { icon: Pencil, label: 'Modifica', onClick: () => setEditing(true), hidden: !isAuthor },
     { icon: Trash2, label: 'Elimina', onClick: () => setConfirmDelete(true), danger: true, hidden: !isAuthor },
   ]
@@ -262,6 +264,9 @@ export default function StudioTake() {
         <ShareButton kind="take" ctx={shareCtx} path={sharePath} label="Condividi il contenuto" />
         <Menu items={menuItems} />
       </header>
+      {downloading && (
+        <DownloadSheet take={take} onClose={() => setDownloading(false)} getMixState={() => playerRef.current?.getMixState()} />
+      )}
 
       <div className="p-4 space-y-4 max-w-2xl mx-auto">
         <div className="space-y-2">

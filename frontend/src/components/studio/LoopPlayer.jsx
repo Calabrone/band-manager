@@ -15,6 +15,7 @@ import {
   fullView, followCursor, formatTime, loopFromTrim, moveHandle, zoomAt, zoomLevel,
 } from '../../lib/loop'
 import { MAX_OFFSET_MS, clampOffset } from '../../lib/sync'
+import { levelLabel } from '../../lib/mixdown'
 
 const COUNT_KEY = 'studio_countin'
 const DEFAULT_COUNT = { enabled: false, beatsPerBar: 4, bars: 1, everyLap: false }
@@ -85,7 +86,7 @@ const LoopPlayer = forwardRef(function LoopPlayer(
   const [bpm, setBpm] = useState(projectBpm || DEFAULT_BPM)
   const [counting, setCounting] = useState(false)
   const [volume, setVolume] = useState(1)
-  const [baseVolume, setBaseVolume] = useState(1)
+  const [levelVolumes, setLevelVolumes] = useState([]) // volumi dei livelli 1…n della catena
   const [offset, setOffset] = useState(take.offset_ms || 0)
   const [message, setMessage] = useState('')
   const [playError, setPlayError] = useState('')
@@ -254,6 +255,8 @@ const LoopPlayer = forwardRef(function LoopPlayer(
     getPosition: () => api.getPosition(),
     // loop A-B attivo (per «Condividi loop»), altrimenti null
     getLoop: () => (loop.active && loop.b > loop.a ? { a: Math.round(loop.a), b: Math.round(loop.b) } : null),
+    // volumi per livello e allineamento attuali (per la traccia completa)
+    getMixState: () => ({ offsetMs: offset, gains: api.getVolumes() }),
   }))
 
   function setPoint(which) {
@@ -328,10 +331,15 @@ const LoopPlayer = forwardRef(function LoopPlayer(
     api.setVolume('main', v)
   }
 
-  function changeBaseVolume(v) {
-    setBaseVolume(v)
-    api.setVolume('base', v)
+  function changeLevelVolume(k, v) {
+    setLevelVolumes((vs) => {
+      const next = [...vs]
+      next[k - 1] = v
+      return next
+    })
+    api.setVolume(k, v)
   }
+  const levelVolume = (k) => levelVolumes[k - 1] ?? 1
 
   // ── Tastiera (PC) ──
   const keys = useRef({})
@@ -486,7 +494,7 @@ const LoopPlayer = forwardRef(function LoopPlayer(
         icon={Volume2}
         storageKey="studio_ui_listen_open"
         summary={summarizeListening({
-          volume, countIn: countIn.enabled, baseVolume: pb.hasBase ? baseVolume : null, offsetMs: pb.hasBase ? offset : 0,
+          volume, countIn: countIn.enabled, baseVolume: pb.hasBase ? pb.levels.map((_, i) => levelVolume(i + 1)) : null, offsetMs: pb.hasBase ? offset : 0,
         })}
       >
         {/* Conteggio */}
@@ -531,16 +539,24 @@ const LoopPlayer = forwardRef(function LoopPlayer(
             {volume === 0 ? <VolumeX className="w-4 h-4 text-gray-500" /> : <Volume2 className="w-4 h-4 text-gray-400" />}
             <input type="range" min={0} max={1} step={0.05} value={volume} onChange={(e) => changeVolume(Number(e.target.value))}
                    className="flex-1 accent-purple-500" />
-            <span className="text-xs text-gray-400 w-24 text-right">{pb.hasBase ? 'Questo contenuto' : 'Volume'}</span>
+            <span className="text-xs text-gray-400 w-24 text-right">{pb.hasBase ? levelLabel(0) : 'Volume'}</span>
           </div>
           {pb.hasBase && (
             <>
-              <div className="flex items-center gap-2">
-                {baseVolume === 0 ? <VolumeX className="w-4 h-4 text-gray-500" /> : <Volume2 className="w-4 h-4 text-gray-400" />}
-                <input type="range" min={0} max={1} step={0.05} value={baseVolume} onChange={(e) => changeBaseVolume(Number(e.target.value))}
-                       className="flex-1 accent-purple-500" />
-                <span className="text-xs text-gray-400 w-24 text-right truncate">Base: «{take.base.title}»</span>
-              </div>
+              {pb.levels.map((lvl, i) => {
+                const k = i + 1
+                const v = levelVolume(k)
+                return (
+                  <div key={lvl.id} className="flex items-center gap-2" data-testid={`level-volume-${k}`}>
+                    {v === 0 ? <VolumeX className="w-4 h-4 text-gray-500" /> : <Volume2 className="w-4 h-4 text-gray-400" />}
+                    <input type="range" min={0} max={1} step={0.05} value={v} onChange={(e) => changeLevelVolume(k, Number(e.target.value))}
+                           className="flex-1 accent-purple-500" aria-label={`Volume: ${levelLabel(k)} «${lvl.title}»`} />
+                    <span className="text-xs text-gray-400 w-28 text-right truncate" title={`${levelLabel(k)}: «${lvl.title}»`}>
+                      {levelLabel(k)}: «{lvl.title}»
+                    </span>
+                  </div>
+                )
+              })}
               <div className="space-y-1.5 pt-1 border-t border-gray-800">
                 <Slider label="Allineamento" value={offset} min={-offsetRange} max={offsetRange} step={5} suffix=" ms" onChange={changeOffset} />
                 <div className="flex gap-1 justify-end">

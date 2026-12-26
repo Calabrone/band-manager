@@ -189,14 +189,23 @@ try {
   fs.mkdirSync(dlDir, { recursive: true })
   await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir })
   const downloads = []
-  cdp.on((m) => { if (m.method === 'Page.downloadWillBegin') downloads.push(m.params) })
+  const finished = new Set()
+  cdp.on((m) => {
+    if (m.method === 'Page.downloadWillBegin') downloads.push(m.params)
+    if (m.method === 'Page.downloadProgress' && m.params.state === 'completed') finished.add(m.params.guid)
+  })
   const pageBefore = await evaluate('location.pathname')
   await evaluate(`document.querySelector('header button[aria-label="Altre azioni"]').click()`)
   await waitFor(`!!document.querySelector('[role=menu]')`, 5000, 'menu ⋮ del contenuto')
-  await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(b => b.textContent.includes('Scarica il file')).click()`)
+  await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(b => b.textContent.includes('Scarica')).click()`)
+  await waitFor(`!!document.querySelector('[data-testid=download-sheet]')`, 5000, 'pannello Scarica')
+  check('download: senza base una sola traccia e nessun mix',
+    (await evaluate(`document.querySelectorAll('[data-testid^=download-track-]').length`)) === 1 && !(await evaluate(`!!document.querySelector('[data-testid=download-mix]')`)))
+  await evaluate(`document.querySelector('[data-testid=download-track-${tid}]').click()`)
   for (let i = 0; i < 40 && !downloads.length; i++) await sleep(150)
   await sleep(500)
-  check('download: «Scarica il file» avvia il download del file', downloads.length === 1 && downloads[0].suggestedFilename === 'riff.wav', JSON.stringify(downloads.map((d) => d.suggestedFilename)))
+  check('download: la traccia avvia il download del file originale', downloads.length === 1 && downloads[0].suggestedFilename === 'riff.wav', JSON.stringify(downloads.map((d) => d.suggestedFilename)))
+  await evaluate(`document.querySelector('[data-testid=download-sheet] button[aria-label="Chiudi"]').click()`)
   check('download: si resta sulla pagina del contenuto', (await evaluate('location.pathname')) === pageBefore, await evaluate('location.pathname'))
 
   await clickTitle('Play')
@@ -368,6 +377,67 @@ try {
   await sleep(1200)
   check('sovraincisione: riproduzione con due motori avanza', (await clock()).pos > 0.5)
   await clickTitle('Pausa')
+
+  // S6b catena a tre livelli: player con tutti i livelli, download delle tracce e della traccia completa (spec overdub-download)
+  {
+    const fd = new FormData()
+    fd.append('kind', 'audio')
+    fd.append('title', 'terzo livello')
+    fd.append('base_take_id', String(overId))
+    fd.append('sync_ms', '300')
+    fd.append('offset_ms', '0')
+    fd.append('base_start_ms', '0')
+    fd.append('file', new Blob([fs.readFileSync(wav)], { type: 'audio/wav' }), 'terzo.wav')
+    const r3 = await fetch(`${API}/studio/projects/${pid}/takes`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd })
+    const third = await r3.json()
+    check('catena: terzo livello caricato sopra la sovraincisione', r3.status === 201 && third.base_take_id === overId, `${r3.status}`)
+    await api('PUT', `/studio/takes/${third.id}`, { trim_start_ms: 500, trim_end_ms: 3000 }, token)
+    const full3 = (await api('GET', `/studio/takes/${third.id}`, null, token)).data
+    check('catena: l\'API espone i due livelli sotto', full3.chain?.map((c) => c.id).join() === `${overId},${tid}`, JSON.stringify(full3.chain?.map((c) => c.id)))
+
+    await go(`/studio/${pid}/takes/${third.id}`)
+    await waitFor(`[...document.querySelectorAll('button')].some(b => b.title === 'Play' && !b.disabled)`, 20000, 'player del terzo livello')
+    await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(e => e.textContent.trim().startsWith('Ascolto')); const open = document.querySelector('[data-testid=level-volume-1]'); if (b && !open) b.click() })()`)
+    await waitFor(`!!document.querySelector('[data-testid=level-volume-2]')`, 5000, 'cursori per livello')
+    check('catena: un cursore di volume per livello', (await hasText('Base: «')) && (await hasText('Base della base: «riff»')),
+      await evaluate(`[...document.querySelectorAll('[data-testid^=level-volume-]')].map(e => e.innerText).join(' | ')`))
+    check('catena: tutti i livelli si riproducono (nessun avviso)', !(await hasText('Non si può riprodurre')) && !(await hasText('La base non si può riprodurre')))
+    await clickTitle('Play')
+    await sleep(1200)
+    check('catena: la riproduzione con tre motori avanza', (await clock()).pos > 1.0, JSON.stringify(await clock()))
+    await clickTitle('Pausa')
+
+    await evaluate(`document.querySelector('header button[aria-label="Altre azioni"]').click()`)
+    await waitFor(`!!document.querySelector('[role=menu]')`, 5000, 'menu ⋮')
+    await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(b => b.textContent.includes('Scarica')).click()`)
+    await waitFor(`!!document.querySelector('[data-testid=download-mix]')`, 5000, 'pannello Scarica con il mix')
+    check('catena: il pannello elenca le tre tracce', (await evaluate(`[...document.querySelectorAll('[data-testid^=download-track-]')].map(e => e.dataset.testid).join()`)) ===
+      [third.id, overId, tid].map((x) => `download-track-${x}`).join())
+    const before = downloads.length
+    await evaluate(`document.querySelector('[data-testid=download-track-${overId}]').click()`)
+    for (let i = 0; i < 40 && downloads.length === before; i++) await sleep(150)
+    check('catena: download di una singola traccia (la base)', downloads.length === before + 1, JSON.stringify(downloads.slice(before).map((d) => d.suggestedFilename)))
+
+    await evaluate(`document.querySelector('[data-testid=download-mix]').click()`)
+    for (let i = 0; i < 100 && downloads.length === before + 1; i++) await sleep(150)
+    const mixDl = downloads[before + 1]
+    check('catena: la traccia completa si scarica col nome giusto', mixDl?.suggestedFilename === 'terzo livello - completa.wav', mixDl?.suggestedFilename)
+    for (let i = 0; i < 60 && mixDl && !finished.has(mixDl.guid); i++) await sleep(150)
+    const mixFile = fs.readdirSync(dlDir).find((f) => f.endsWith('completa.wav'))
+    if (mixFile) {
+      const b = fs.readFileSync(path.join(dlDir, mixFile))
+      const ch = b.readUInt16LE(22)
+      const sr = b.readUInt32LE(24)
+      const secs = b.readUInt32LE(40) / (sr * ch * 2)
+      let loud = 0
+      for (let o = 44; o < b.length; o += 2) if (Math.abs(b.readInt16LE(o)) > 2000) loud++
+      check('catena: WAV valido (RIFF/WAVE, PCM 16 bit)', b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WAVE' && b.readUInt16LE(34) === 16, `${ch} canali, ${sr} Hz`)
+      check('catena: la durata del mix è quella del taglio (2,5 s)', Math.abs(secs - 2.5) < 0.05, `${secs.toFixed(3)} s`)
+      check('catena: il mix contiene audio', loud > 1000, `${loud} campioni forti`)
+    } else check('catena: file del mix salvato', false, fs.readdirSync(dlDir).join())
+    check('catena: nessun errore nel pannello', !(await evaluate(`!!document.querySelector('[data-testid=download-sheet] [role=alert]')`)))
+    await evaluate(`document.querySelector('[data-testid=download-sheet] button[aria-label="Chiudi"]').click()`)
+  }
 
   // S7 video
   await go(`/studio/${pid}/record`)

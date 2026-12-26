@@ -28,6 +28,76 @@ export function baseTimeFor(tMs, p) {
   return pos
 }
 
+// ── Catena di sovraincisioni (spec overdub-download) ──
+// Livello 0 = contenuto aperto, livello k = k-esima base (take.chain[k-1]). paramsList[i] sono i parametri del livello i
+// verso il livello i+1 (cioè quelli del contenuto del livello i), così ogni livello si ricava dal precedente.
+
+const LOOP_KEYS = ['sync_ms', 'offset_ms', 'base_start_ms', 'base_loop_start_ms', 'base_loop_end_ms']
+
+/** Parametri di allineamento di un contenuto (o di una voce di `chain`) verso la sua base; `offsetMs` sostituisce quello salvato. */
+export function levelParams(take, offsetMs) {
+  const p = {}
+  for (const k of LOOP_KEYS) p[k] = Number.isInteger(take?.[k]) ? take[k] : null
+  if (Number.isFinite(offsetMs)) p.offset_ms = offsetMs
+  return p
+}
+
+/** Istante del livello `k` (1…n) a `tMs` del contenuto aperto; null se un livello intermedio non è ancora partito. */
+export function chainTimeFor(tMs, paramsList, k) {
+  let x = tMs
+  for (let i = 0; i < k; i++) {
+    x = baseTimeFor(x, paramsList[i])
+    if (x === null) return null
+  }
+  return x
+}
+
+function loopOf(p) {
+  const a = p.base_loop_start_ms
+  const b = p.base_loop_end_ms
+  return Number.isInteger(a) && Number.isInteger(b) && b > a ? { a, b, len: b - a } : null
+}
+
+/** Trasforma i segmenti di un livello in quelli del livello successivo (mappa lineare a tratti di baseTimeFor). */
+function nextLevel(segs, p) {
+  const s0 = (p.sync_ms || 0) + (p.offset_ms || 0)
+  const start = p.base_start_ms || 0
+  const loop = loopOf(p)
+  const out = []
+  for (const seg of segs) {
+    const end = seg.from + seg.dur
+    let x = Math.max(seg.from, s0)
+    while (x < end) {
+      const pos = start + (x - s0)
+      let from = pos
+      let room = Infinity
+      if (loop) {
+        from = pos >= loop.b ? loop.a + ((pos - loop.b) % loop.len) : pos
+        room = loop.b - from
+        if (!(room > 0)) {
+          from = loop.a
+          room = loop.len
+        }
+      }
+      const dur = Math.min(room, end - x)
+      out.push({ at: seg.at + (x - seg.from), from, dur })
+      x += dur
+    }
+  }
+  return out
+}
+
+/**
+ * Per ogni livello (0…n) i segmenti suonati nell'intervallo [startMs, endMs) del contenuto aperto:
+ * `{ at, from, dur }` = dal ms `at` del contenuto aperto il livello suona dal suo ms `from` per `dur` ms.
+ * Il livello 0 è l'identità; la fine dei file non è considerata (la applica chi suona o mixa).
+ */
+export function chainSegments(startMs, endMs, paramsList) {
+  const levels = [endMs > startMs ? [{ at: startMs, from: startMs, dur: endMs - startMs }] : []]
+  for (const p of paramsList) levels.push(nextLevel(levels[levels.length - 1], p))
+  return levels
+}
+
 /** sync_ms da due istanti dell'AudioContext (secondi): avvio della registrazione e avvio della base. */
 export function computeSync(tRecStartSec, tBaseStartSec) {
   return Math.max(0, Math.round((tBaseStartSec - tRecStartSec) * 1000))

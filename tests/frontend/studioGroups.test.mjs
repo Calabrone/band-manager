@@ -46,6 +46,9 @@ test('summarizeListening', () => {
     'Volume 100% · conteggio attivo · base 50% · latenza +40 ms',
   )
   assert.equal(summarizeListening({ volume: 1, countIn: false, offsetMs: -20 }), 'Volume 100% · conteggio spento · latenza -20 ms')
+  // catena di sovraincisioni: un volume per livello
+  assert.equal(summarizeListening({ volume: 1, countIn: false, baseVolume: [0.8] }), 'Volume 100% · conteggio spento · base 80%')
+  assert.equal(summarizeListening({ volume: 1, countIn: false, baseVolume: [0.8, 0.5] }), 'Volume 100% · conteggio spento · basi 80%/50%')
 })
 
 test('summarizeTempo', () => {
