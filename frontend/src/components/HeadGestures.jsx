@@ -61,7 +61,7 @@ export function useHeadGestures(onCommand) {
         onRoll(roll, now) {
           const r = det.update(roll, now)
           if (r.command) {
-            cmdRef.current?.(r.command)
+            cmdRef.current?.(r.command, { repeat: r.repeat === true })
             setFired({ dir: r.command, key: now })
             setCount((c) => c + 1)
           }
@@ -176,7 +176,7 @@ export function GestureIndicator({ g }) {
 }
 
 /** Pannello delle impostazioni dei gesti (dentro la barra dei comandi del teleprompter). */
-export function GesturePanel({ g, timed }) {
+export function GesturePanel({ g, right, left, repeats = true }) {
   const [preview, setPreview] = useState(false)
   const boxRef = useRef(null)
 
@@ -206,8 +206,8 @@ export function GesturePanel({ g, timed }) {
         </button>
       </div>
       <p className="text-gray-400">
-        Inclina la testa verso destra e tienila un attimo: {timed ? 'avanti di 1 s' : 'più veloce'}; verso sinistra:{' '}
-        {timed ? 'indietro di 1 s' : 'più lento'}. Tenendola inclinata il comando si ripete. La fotocamera resta sul
+        Inclina la testa verso destra e tienila un attimo: {right}; verso sinistra: {left}.{' '}
+        {repeats ? 'Tenendola inclinata il comando si ripete.' : 'Ogni inclinazione vale un solo comando.'} La fotocamera resta sul
         dispositivo: nulla viene registrato o inviato.
       </p>
       {err && <p className="text-amber-300">{err}</p>}

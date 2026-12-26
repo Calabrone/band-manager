@@ -29,7 +29,8 @@ export function rollFromEyes(a, b) {
  * - fired: comando eseguito; si ripete ogni repeatMs finché la testa resta oltre la soglia;
  *          un nuovo gesto vale solo dopo il ritorno verso il neutro (metà soglia)
  * - noface: faccia non trovata da più di noFaceMs
- * update() restituisce { phase, dir, progress, angle, command? } con command 'fwd' | 'back'.
+ * update() restituisce { phase, dir, progress, angle, command?, repeat? } con command 'fwd' | 'back';
+ * repeat = true se il comando viene dalla ripetizione (testa tenuta inclinata).
  * sign = -1 inverte destra/sinistra (fotocamera specchiata).
  */
 export function createGestureDetector(opts = {}) {
@@ -104,7 +105,7 @@ export function createGestureDetector(opts = {}) {
         if (dir !== holding) holding = null
         if (holding && now - lastFire >= o.repeatMs) {
           lastFire = now
-          return { phase: 'fired', dir, progress: 1, angle: ema, command: dir }
+          return { phase: 'fired', dir, progress: 1, angle: ema, command: dir, repeat: true }
         }
         return { phase: 'fired', dir: holding, progress: 1, angle: ema }
       }

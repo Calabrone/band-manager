@@ -11,7 +11,7 @@ function feed(det, roll, ms, t0, fps = 15) {
   let t = t0
   for (; t < t0 + ms; t += step) {
     last = det.update(typeof roll === 'function' ? roll(t) : roll, t)
-    if (last.command) commands.push({ t: Math.round(t - t0), c: last.command })
+    if (last.command) commands.push({ t: Math.round(t - t0), c: last.command, repeat: last.repeat === true })
   }
   return { commands, last, t }
 }
@@ -68,6 +68,7 @@ test('tenendo l\'inclinazione il comando si ripete ogni 0,6 s', () => {
   const r = feed(det, 25, 2000, t)
   // primo a ~0,4-0,5 s (media mobile + tenuta), poi ogni 0,6 s
   assert.equal(r.commands.length, 3, JSON.stringify(r.commands))
+  assert.deepEqual(r.commands.map((c) => c.repeat), [false, true, true])
   assert.ok(r.commands[1].t - r.commands[0].t >= 600)
 })
 
