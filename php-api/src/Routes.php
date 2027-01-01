@@ -820,9 +820,26 @@ final class Routes
         Media::serveCover('cover', (int)$p['id'], $song['cover_image']);
     }
 
+    /**
+     * Elimina il brano solo chi l'ha inserito (nemmeno l'admin). Se il suo account non esiste più
+     * può farlo l'admin, altrimenti il brano non sarebbe più eliminabile da nessuno.
+     */
+    private static function requireSongOwner(array $song, array $user): void
+    {
+        $ownerId = (int)$song['proposed_by_id'];
+        if ($ownerId === (int)$user['id']) {
+            return;
+        }
+        if ($user['role'] === 'admin' && Db::one('SELECT id FROM "user" WHERE id = ?', [$ownerId]) === null) {
+            return;
+        }
+        Http::fail(403, 'Solo chi ha inserito il brano può eliminarlo');
+    }
+
     private static function deleteSong(array $p, array $user): void
     {
         $song = self::song($p['id']);
+        self::requireSongOwner($song, $user);
         Notify::forget('song', $p['id']);
         Db::exec('DELETE FROM comment WHERE song_id = ?', [$p['id']]);
         Db::exec('DELETE FROM songlike WHERE song_id = ?', [$p['id']]);

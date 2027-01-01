@@ -29,7 +29,7 @@ def projects(admin):
         if pr.status_code != 200:
             continue
         if pr.json()["song_id"]:
-            admin.delete(f"/songs/{pr.json()['song_id']}")
+            admin.post(f"/songs/{pr.json()['song_id']}/to-studio")  # torna in Prove: l'admin non elimina i brani altrui
         admin.delete(f"/studio/projects/{pid}")
 
 
@@ -142,7 +142,7 @@ class TestLifecycle:
     def test_delete_promoted_song_returns_takes(self, member, admin, projects, made):
         p, sid, t = promoted(member, projects, made)
         extra = take(member, sid, title="Aggiunto nel brano")
-        assert admin.delete(f"/songs/{sid}").status_code == 204
+        assert member.delete(f"/songs/{sid}").status_code == 204
         pr = member.get(f"/studio/projects/{p['id']}").json()
         assert pr["status"] == "pronto" and {x["id"] for x in pr["takes"]} == {t["id"], extra["id"]}
         assert httpx.get(member.get(f"/studio/takes/{extra['id']}").json()["file_url"], timeout=60).status_code == 200

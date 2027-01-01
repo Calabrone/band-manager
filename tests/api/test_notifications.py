@@ -47,7 +47,7 @@ def projects(admin):
         if pr.status_code != 200:
             continue
         if pr.json()["song_id"]:
-            admin.delete(f"/songs/{pr.json()['song_id']}")
+            admin.post(f"/songs/{pr.json()['song_id']}/to-studio")  # torna in Prove: l'admin non elimina i brani altrui
         admin.delete(f"/studio/projects/{pid}")
 
 

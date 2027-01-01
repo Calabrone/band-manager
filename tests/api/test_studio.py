@@ -24,7 +24,7 @@ def studio(admin, made):
             continue
         sid = pr.json()["song_id"]
         if sid:
-            admin.delete(f"/songs/{sid}")
+            admin.post(f"/songs/{sid}/to-studio")  # torna in Prove: l'admin non elimina i brani altrui
         admin.delete(f"/studio/projects/{pid}")
 
 
@@ -380,7 +380,7 @@ class TestPromotion:
         assert member.delete(f"/studio/projects/{pid}").status_code == 409        # il brano esiste ancora
 
         # eliminando il brano dalla lista il progetto torna "Pronto", con i suoi contenuti
-        assert admin.delete(f"/songs/{sid}").status_code == 204
+        assert member.delete(f"/songs/{sid}").status_code == 204
         back = member.get(f"/studio/projects/{pid}").json()
         assert back["status"] == "pronto" and back["song_id"] is None and back["take_count"] == 1
         assert member.get(f"/studio/takes/{take['id']}").json()["project_id"] == pid

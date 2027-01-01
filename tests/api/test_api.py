@@ -146,6 +146,22 @@ class TestSongs:
         assert member.get(f"/songs/{sid}/likes").status_code == 404
         assert member.delete(f"/songs/{sid}").status_code == 404
 
+    def test_delete_only_by_proposer(self, song, member, member2, admin):
+        sid = song["id"]
+        member2.put(f"/songs/{sid}/category", json={"category": "da_provare"})  # modificarlo non ne fa il proprietario
+        for other in (member2, admin):
+            r = other.delete(f"/songs/{sid}")
+            assert r.status_code == 403
+            assert r.json() == {"detail": "Solo chi ha inserito il brano può eliminarlo"}
+        assert member.get(f"/songs/{sid}").status_code == 200
+        assert member.delete(f"/songs/{sid}").status_code == 204
+
+    def test_delete_orphan_song_only_by_admin(self, song, member, member2, admin):
+        sid = song["id"]
+        assert admin.delete(f"/admin/users/{member.user['id']}").status_code == 204
+        assert member2.delete(f"/songs/{sid}").status_code == 403
+        assert admin.delete(f"/songs/{sid}").status_code == 204
+
     def test_enrich_without_groq_key(self, song, member, admin):
         settings = {s["key"]: s["value_masked"] for s in admin.get("/admin/settings").json()}
         if settings.get("groq_api_key", ""):

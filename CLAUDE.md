@@ -166,7 +166,7 @@ POST /api/songs/validate                → { artist, title } → esito Groq + `
 POST /api/songs                         → { artist, title, category?, force?, message? } crea il record (il frontend lo chiama solo dopo validate ok, oppure con force=true per "Inserisci comunque"); enrich poi via POST /songs/{id}/enrich
 GET  /api/songs/{id}
 PUT  /api/songs/{id}
-DELETE /api/songs/{id}
+DELETE /api/songs/{id}                  → 204; solo chi l'ha inserito (403 altrimenti, admin compreso); l'admin solo se quell'account non esiste più
 PUT  /api/songs/{id}/category
 PUT  /api/songs/{id}/cover              → { source: auto|upload|official|video, video_id? } sorgente della copertina; il vecchio { video_id|null } vale ancora (video / auto)
 POST /api/songs/{id}/cover/image        → multipart image (JPEG/PNG/WebP, max 2 MB) → songOut; sostituisce la precedente e riporta la scelta ad auto

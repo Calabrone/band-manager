@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MoreVertical, Music, Pencil, Trash2, ArrowRight, Loader2 } from 'lucide-react'
 import LikeButton from './LikeButton'
+import { useAuth } from '../context/AuthContext'
+import { canDeleteSong } from '../lib/songOwner'
 
 const CATEGORY_LABELS = {
   proposta: 'Proposta',
@@ -17,6 +19,7 @@ const CATEGORY_COLORS = {
 
 export default function SongCard({ song, onDelete, onCategoryChange, tourMenu = false }) {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
 
   const otherCategories = Object.keys(CATEGORY_LABELS).filter((c) => c !== song.category)
@@ -114,13 +117,15 @@ export default function SongCard({ song, onDelete, onCategoryChange, tourMenu = 
                 <Pencil className="w-4 h-4 text-blue-400" />
                 Modifica
               </button>
-              <button
-                onClick={handleDelete}
-                className="flex items-center gap-2 w-full px-4 py-3 text-sm text-red-400 hover:bg-gray-700"
-              >
-                <Trash2 className="w-4 h-4" />
-                Elimina
-              </button>
+              {canDeleteSong(song, user) && (
+                <button
+                  onClick={handleDelete}
+                  className="flex items-center gap-2 w-full px-4 py-3 text-sm text-red-400 hover:bg-gray-700"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Elimina
+                </button>
+              )}
             </div>
           </>
         )}

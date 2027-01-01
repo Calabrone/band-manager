@@ -84,10 +84,11 @@ def made(admin):
     """Registro di utenti e brani creati dai test, ripuliti a fine sessione."""
     reg = {"users": [], "songs": []}
     yield reg
-    for sid in reg["songs"]:
-        admin.delete(f"/songs/{sid}")
+    # Prima gli utenti: l'admin elimina i brani altrui solo se l'account non esiste più
     for uid in reg["users"]:
         admin.delete(f"/admin/users/{uid}")
+    for sid in reg["songs"]:
+        admin.delete(f"/songs/{sid}")
 
 
 def register_user(admin, made, role="member", email=None):
